@@ -115,7 +115,7 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | `GET /v1/audio/jobs/{id}` | `Job`: the state (`queued`, `running`, `done`, `failed`, `cancelled`), the number of chunks done and in total, and the result when the state is `done`. |
 | `DELETE /v1/audio/jobs/{id}` | Cancels a job that is not done. Removes the job and its result. |
 | `GET /v1/models` | The list of the allowed configurations (see "Configurations"). |
-| Errors | The OpenAI error form: `error` with `message`, `type` and `code`. `400` for a bad request, `404`, `413` for an upload over MAX_UPLOAD (15 MB), `429` with the header `Retry-After` when the request list is full. |
+| Errors | The OpenAI error form: `error` with `message`, `type` and `code`. `400` for a bad request, `404`, `413` for an upload over MAX_UPLOAD (30 MB), `429` with the header `Retry-After` when the request list is full. |
 
 **Request.** Form fields:
 
@@ -421,7 +421,7 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | RETRY_AFTER | 5 | s | `requests.retry_after_s` | Value of the header `Retry-After` |
 | PERFORMANCE_PREFERENCE_REQUEST_GRACE | 60 | s | `scheduler.performance_preference_request_grace_s` | Time after a performance request in which the GPU takes no other class |
 | DECODE_CONCURRENCY | 1 | processes | `decode.concurrency` | Maximum number of ffmpeg processes |
-| MAX_UPLOAD | 15 | MB | `decode.max_upload_mb` | Maximum size of an upload |
+| MAX_UPLOAD | 30 | MB | `decode.max_upload_mb` | Maximum size of an upload |
 | OVERLAP | 4 | s | `split.overlap_s` | Overlap of two chunks after a cut with no silence |
 | JOB_RESULT_TTL | 3600 | s | `jobs.result_ttl_s` | Time that the result of a job stays |
 | SPEAKER_PROVIDER | `none` | — | `speakers.provider` | Speaker provider |
