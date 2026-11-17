@@ -85,14 +85,14 @@ flowchart TD
 ```
 
 - **api:** the HTTP operations, the validation, the error answers.
-- **selection:** finds the configuration and the class of a request from `model` and `preferences` (section 6.2).
+- **selection:** finds the configuration and the class of a request from `model` and `preferences` (section 6.1.2).
 - **decoder:** runs ffmpeg and writes the decoded audio to a temporary file.
-- **splitter:** cuts the audio into chunks (section 6.4).
+- **splitter:** cuts the audio into chunks (section 6.1.4).
 - **request list:** holds the accepted requests and applies the limits.
-- **chunk scheduler:** decides which request gets its next chunk transcribed, and on which backend (section 6.3).
+- **chunk scheduler:** decides which request gets its next chunk transcribed, and on which backend (section 6.1.3).
 - **worker pool:** starts the worker processes, sends chunks, gets results, starts a worker again after a crash.
-- **merger:** puts the chunk results in order and joins them (section 6.4).
-- **speakers:** the speaker provider and the build of the dialogue (section 6.5).
+- **merger:** puts the chunk results in order and joins them (section 6.1.4).
+- **speakers:** the speaker provider and the build of the dialogue (section 6.1.5).
 - **persona client:** the calls to Persona DB.
 - **job store:** the jobs and their results, in memory.
 
@@ -104,7 +104,9 @@ flowchart TD
 
 ## 6. Interfaces
 
-### 6.1 HTTP API
+### 6.1 Container interfaces
+
+#### 6.1.1 HTTP API
 
 HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication. The API follows the OpenAI transcription API, with added fields. A client that ignores the added fields works without change.
 
@@ -176,7 +178,7 @@ Each configuration has word times. Each configuration with a backend is one work
 
 The same model must behave in the same way on each backend: the same limits and the same capabilities. Thus the chunks of one request can run on different backends.
 
-### 6.2 Selection
+#### 6.1.2 Selection
 
 The selection gives each request a configuration and a class.
 
@@ -208,7 +210,7 @@ The class limits the backends that the request can use:
 - A normal request uses the GPU.
 - A background request uses the NPU. It uses the GPU only if its model has no NPU configuration.
 
-### 6.3 Request list and chunk scheduler
+#### 6.1.3 Request list and chunk scheduler
 
 **Request list.** The service accepts REQUEST_LIMIT (8) requests at a time, synchronous calls and jobs together. At most NON_PERFORMANCE_REQUEST_LIMIT (4) of them are not performance requests. A request over a limit gets `429` with `Retry-After` RETRY_AFTER (5 s). There is no other limit.
 
@@ -223,7 +225,7 @@ The class limits the backends that the request can use:
 
 Result of the rules: a voice command waits for at most one chunk of another request, and only when no performance request came in the grace time before it.
 
-### 6.4 Decode, split and merge
+#### 6.1.4 Decode, split and merge
 
 **Decode.**
 
@@ -247,21 +249,12 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 
 **Language.** Each chunk detects its own language. Each segment carries the language of its chunk.
 
-### 6.5 Speakers
+#### 6.1.5 Speakers
 
 - `identify`: one fingerprint for the whole audio. The result has one speaker. It needs no word times.
 - `diarize`: the provider finds who spoke when. The service uses the word times of the engine to give each speaker their text. Without word times, the status is `not_possible`.
 
-**Speaker provider.** The configuration value SPEAKER_PROVIDER (`none`) selects it. The interface has two functions:
-
-| Function | In | Out |
-| --- | --- | --- |
-| fingerprint | Audio | One fingerprint and the ID of its model |
-| diarize | Audio | A list of turns (start, end, speaker label) and one fingerprint for each speaker |
-
-The provider `none` answers `not_possible` to both. A real provider is a later decision.
-
-**Persona DB.** For each fingerprint the service calls Persona DB ([DESIGN of Persona DB](https://github.com/npstash/gustaw_persona_db/blob/main/sdd/DESIGN.md), section 6.1):
+**Persona DB.** For each fingerprint the service calls Persona DB ([DESIGN of Persona DB](https://github.com/npstash/gustaw_persona_db/blob/main/sdd/DESIGN.md), section 6.1.1):
 
 1. `POST /identify` with the fingerprint and the model ID.
 2. A match: the result gets the identity, the metadata and the score. The service adds the audio of the speaker as a new sample of the identity.
@@ -270,13 +263,45 @@ The provider `none` answers `not_possible` to both. A real provider is a later d
 
 If Persona DB is not reachable, the service returns the transcript. The speakers have no identity. `speakers_status` is `done` with the reason `persona_db_unavailable`.
 
-### 6.6 Command line
+#### 6.1.6 Command line
 
 | Operation | Description |
 | --- | --- |
 | `run.sh download` | Downloads the models into the models folder. |
 | `run.sh test` | Installs the test dependencies in a venv and runs the tests. |
 | `update.sh` | Host: pulls the repository, builds the image and runs `docker compose up -d`. |
+
+### 6.2 Component interfaces
+
+| Component | Interface | Used by |
+| --- | --- | --- |
+| api | The operations of section 6.1.1 | clients |
+| selection | The configuration and the class of a request (section 6.1.2) | api |
+| decoder | Audio in, a temporary file of decoded audio out | api |
+| splitter | Decoded audio in, chunks out (section 6.1.4) | request list |
+| request list | Add a request, the limits, the state of each request | api, chunk scheduler |
+| chunk scheduler | The next chunk and its backend (section 6.1.3) | worker pool |
+| worker pool | Run a chunk on a worker; a result or an error | chunk scheduler |
+| merger | Chunk results in, the result of the request out (section 6.1.4) | request list |
+| speakers | The speakers of a request (section 6.1.5) | api |
+| persona client | The calls to Persona DB (section 6.1.5) | speakers |
+| job store | Store, read and delete a job and its result | api |
+| engine provider | Load a model, transcribe a chunk (section 6.2.2) | worker |
+
+#### 6.2.1 Speaker provider
+
+The configuration value SPEAKER_PROVIDER (`none`) selects it. The interface has two functions:
+
+| Function | In | Out |
+| --- | --- | --- |
+| fingerprint | Audio | One fingerprint and the ID of its model |
+| diarize | Audio | A list of turns (start, end, speaker label) and one fingerprint for each speaker |
+
+The provider `none` answers `not_possible` to both. A real provider is a later decision.
+
+#### 6.2.2 Engine provider
+
+The interface to one speech engine on one backend. The configuration gives the provider and the backend of each worker. **MISSING:** the functions of the interface.
 
 ## 7. Key flows
 
