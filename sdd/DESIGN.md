@@ -117,7 +117,7 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | `GET /v1/audio/jobs/{id}` | `Job`: the state (`queued`, `running`, `done`, `failed`, `cancelled`), the number of chunks done and in total, and the result when the state is `done`. |
 | `DELETE /v1/audio/jobs/{id}` | Cancels a job that is not done. Removes the job and its result. |
 | `GET /v1/models` | The list of the allowed configurations (see "Configurations"). |
-| Errors | The OpenAI error form: `error` with `message`, `type` and `code`. `400` for a bad request, `404`, `413` for an upload over MAX_UPLOAD (30 MB), `429` with the header `Retry-After` when the request list is full. |
+| Errors | The OpenAI error form: `error` with `message`, `type` and `code`. `400` for a bad request, `404`, `413` for an upload over MAX_UPLOAD (30 MB), `429` with the header `Retry-After` when the request list is full. `500` when a chunk fails ("Failures"). `400` for audio that the decoder cannot read. |
 
 **Request.** Form fields:
 
@@ -148,6 +148,12 @@ A function that the configuration does not support is not an error. The result s
 | `dialogue` | Added field, only for `diarize`. A list of turns. Each turn has `speaker`, `start`, `end` and `text`. |
 
 The result has no word list. The service uses word times only inside.
+
+**Failures.** A worker that ends or gives an error during a chunk:
+
+- The service starts the worker again and runs the chunk again, one time.
+- If the chunk fails again, a synchronous request gets `500` with the error form. A job gets the state `failed`, with the error text. The other chunks of the request are not run.
+- The other requests continue. A request on the same backend waits for the new worker.
 
 **Jobs.** A job follows the same selection and scheduling rules as a synchronous request. The job store is in memory. A restart of the service loses each job. A result stays for JOB_RESULT_TTL (3600 s).
 

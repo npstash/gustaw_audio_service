@@ -46,3 +46,4 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261115-34 Nestor 40d86ef1d4e4 The service listens on 127.0.0.1 with no TLS and no authentication, and its container uses the host network
 - 20261115-35 Nestor 40d86ef1d4e4 The service downloads its models itself
 - 20261115-36 Nestor 40d86ef1d4e4 A configuration can have no backend; the scheduler then runs its chunks on each backend that has the model, e.g. model parakeet
+- 20261117-01 Opus-5.5 45c65a0b2b67 A chunk that fails runs again one time on a new worker; a second failure gives 500 to a synchronous request and the state failed to a job
