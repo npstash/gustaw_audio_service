@@ -10,8 +10,8 @@ The audio service changes speech to text for several clients. A client sends aud
 
 ## 2. Architectural drivers
 
-- Functional requirements: section 6. This project has no SRS.
-- Quality attributes: none defined here. The service must let voice_code keep its QAS-001: the text of 30 s of speech in 2 s.
+- Functional requirements: none. This project has no SRS.
+- Quality attributes: none defined. This project has no QAS.
 - Constraints:
   - Target machine: nuc15, with one Intel GPU and one Intel NPU. No engine runs on the CPU.
   - The GPU runs one chunk at a time. The NPU runs one chunk at a time. Section 9.3 gives the measurements behind this.
