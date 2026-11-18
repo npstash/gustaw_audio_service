@@ -47,3 +47,21 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261115-35 Nestor 40d86ef1d4e4 The service downloads its models itself
 - 20261115-36 Nestor 40d86ef1d4e4 A configuration can have no backend; the scheduler then runs its chunks on each backend that has the model, e.g. model parakeet
 - 20261117-01 Opus-5.5 45c65a0b2b67 A chunk that fails runs again one time on a new worker; a second failure gives 500 to a synchronous request and the state failed to a job
+- 20261118-01 Nestor f14580d6dd95 The engine provider interface has the functions capabilities, load and transcribe; a chunk result has text, language, segments and optional word times
+- 20261118-02 Nestor f14580d6dd95 The whisper provider gives the vocabulary prompt as hotwords
+- 20261118-03 Nestor f14580d6dd95 The main process starts each worker with multiprocessing spawn and one pipe; a chunk goes on the pipe as float32 PCM
+- 20261118-04 Nestor f14580d6dd95 The HTTP server opens after each worker has loaded its model; a failed load at the start stops the service
+- 20261118-05 Nestor f14580d6dd95 A worker that gives no result for a chunk in a time limit is stopped, and the chunk counts as failed
+- 20261118-06 Nestor f14580d6dd95 The decoded audio is a temporary file of float32 PCM, 16 kHz, mono; a 16 kHz mono 16-bit WAV skips ffmpeg
+- 20261118-07 Nestor f14580d6dd95 The voice activity detector is Silero VAD v5 with OpenVINO in the main process, on a configured device
+- 20261118-08 Nestor f14580d6dd95 The splitter cuts at the middle of the last silence in the window
+- 20261118-09 Nestor f14580d6dd95 The merge after an overlap joins at the first run of matching normalized words in the overlap
+- 20261118-10 Nestor f14580d6dd95 A performance request blocks other chunks from the time that it is accepted, also during its decode
+- 20261118-11 Nestor f14580d6dd95 The scheduler skips a request that is not ready; a normal or background request that started keeps its slot until it is complete
+- 20261118-12 Nestor f14580d6dd95 The grace time starts when the last chunk of the last performance request ends, also after a failure or a cancellation
+- 20261118-13 Nestor f14580d6dd95 A chunk that runs again after a failure goes first on the new worker of its backend
+- 20261118-14 Nestor f14580d6dd95 A cancelled request leaves the request list at once; a chunk that runs is not stopped and its result is ignored
+- 20261118-15 Nestor f14580d6dd95 A job has no state cancelled; DELETE always removes the job
+- 20261118-16 Nestor f14580d6dd95 The model list has an entry for auto; an unknown model gives 404 model_not_found
+- 20261118-17 Nestor f14580d6dd95 The container runs as the user of the host clone, with the models in a Docker volume and the temporary audio in a tmpfs
+- 20261118-18 Nestor f14580d6dd95 The image holds only committed code; update.sh builds it from git archive of the current commit

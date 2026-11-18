@@ -64,6 +64,12 @@ flowchart TD
 
 Each configuration has its own process.
 
+- The main process starts each worker with `multiprocessing` in the `spawn` mode. Each worker has one pipe to the main process.
+- The messages on the pipe are typed objects. A chunk goes on the pipe as float32 PCM.
+- The HTTP server opens only after each worker reports that its model is loaded.
+- If a model does not load at the start, the service stops with an exit code that is not zero. Docker then starts it again.
+- If a worker does not load its model at a restart, the chunks that wait for its backend fail. The worker pool starts the worker again at the next chunk for that backend.
+
 ## 5. Components (C4 level 3)
 
 ### 5.1 Main process
@@ -99,7 +105,7 @@ flowchart TD
 ### 5.2 Worker
 
 - **engine provider:** the interface to one speech engine. The configuration gives the provider and the backend of each worker.
-  - **whisper:** OpenVINO GenAI `WhisperPipeline`. Timestamps on. The vocabulary prompt goes with each call.
+  - **whisper:** OpenVINO GenAI `WhisperPipeline`, with word timestamps on. Each call asks for segment times and word times. The vocabulary prompt goes with each call as `hotwords`. A request language goes to the call. Without it, the pipeline detects the language.
   - **parakeet:** Parakeet TDT 0.6b v3 with OpenVINO. The feature step uses one CPU thread. The provider builds the word times from the token times.
 
 ## 6. Interfaces
@@ -114,10 +120,10 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | --- | --- |
 | `POST /v1/audio/transcriptions` | Body: a multipart form (see "Request"). Transcribes audio of any length. The answer comes when all chunks are done. If the client closes the connection, the service cancels the request. |
 | `POST /v1/audio/jobs` | The same form. Answer `202` `Job` at once, with the job ID and the state `queued`. |
-| `GET /v1/audio/jobs/{id}` | `Job`: the state (`queued`, `running`, `done`, `failed`, `cancelled`), the number of chunks done and in total, and the result when the state is `done`. |
-| `DELETE /v1/audio/jobs/{id}` | Cancels a job that is not done. Removes the job and its result. |
-| `GET /v1/models` | The list of the allowed configurations (see "Configurations"). |
-| Errors | The OpenAI error form: `error` with `message`, `type` and `code`. `400` for a bad request, `404`, `413` for an upload over MAX_UPLOAD (30 MB), `429` with the header `Retry-After` when the request list is full. `500` when a chunk fails ("Failures"). `400` for audio that the decoder cannot read. |
+| `GET /v1/audio/jobs/{id}` | `Job` (see "Jobs"). `404` for an unknown job. |
+| `DELETE /v1/audio/jobs/{id}` | Cancels a job that is not done (see "Cancellation"). Removes the job and its result. `404` for an unknown job. |
+| `GET /v1/models` | The list of the allowed configurations and of `auto` (see "Configurations"). |
+| Errors | The OpenAI error form: `error` with `message`, `type` and `code` (see "Errors"). |
 
 **Request.** Form fields:
 
@@ -131,7 +137,7 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | `preferences` | no | Added field. An ordered list of the labels `performance`, `quality`, `background`, separated by commas. |
 | `speakers` | no | Added field. `none` (default), `identify` or `diarize`. |
 
-A function that the configuration does not support is not an error. The result says that it was not possible.
+A function that the configuration does not support is not an error. The result says that it was not possible. A `prompt` for a configuration with no `prompt` capability has no effect. The result then gets a warning.
 
 **Result.** `verbose_json` returns:
 
@@ -149,13 +155,42 @@ A function that the configuration does not support is not an error. The result s
 
 The result has no word list. The service uses word times only inside.
 
-**Failures.** A worker that ends or gives an error during a chunk:
+**Errors.**
 
-- The service starts the worker again and runs the chunk again, one time.
-- If the chunk fails again, a synchronous request gets `500` with the error form. A job gets the state `failed`, with the error text. The other chunks of the request are not run.
+| Status | `type` | `code` | Cause |
+| --- | --- | --- | --- |
+| `400` | `invalid_request_error` | `invalid_value` | A missing or bad field: a preference label that is not known, `quality` with a configuration ID, a `language` that the engine does not know, a `response_format` or `speakers` value that is not known. |
+| `400` | `invalid_request_error` | `decode_failed` | Audio that the decoder cannot read. |
+| `404` | `invalid_request_error` | `model_not_found` | A `model` that is not `auto` and not an allowed configuration. |
+| `404` | `invalid_request_error` | `job_not_found` | A job ID that is not in the job store. |
+| `413` | `invalid_request_error` | `upload_too_large` | An upload over MAX_UPLOAD (30 MB). |
+| `429` | `rate_limit_error` | `request_list_full` | The request list is full. The answer has the header `Retry-After`. |
+| `500` | `server_error` | `chunk_failed` | A chunk failed two times (see "Failures"). |
+
+**Failures.** A worker fails a chunk when it ends, gives an error, or gives no result in CHUNK_TIMEOUT (300 s). After the timeout, the worker pool stops the worker.
+
+- The service starts the worker again and runs the chunk again, one time. The chunk runs on the new worker before each other chunk of that backend.
+- If the chunk fails again, a synchronous request gets `500` with the error form. A job gets the state `failed`, with the error. The other chunks of the request are not run.
 - The other requests continue. A request on the same backend waits for the new worker.
 
-**Jobs.** A job follows the same selection and scheduling rules as a synchronous request. The job store is in memory. A restart of the service loses each job. A result stays for JOB_RESULT_TTL (3600 s).
+**Cancellation.** A synchronous client closes the connection, or a client deletes a job that is not done:
+
+- The request leaves the request list at once.
+- The chunks of the request that did not start do not run.
+- A chunk of the request that runs is not stopped. The service ignores its result.
+
+**Jobs.** A job follows the same selection and scheduling rules as a synchronous request. The job store is in memory. A restart of the service loses each job. A job stays for JOB_RESULT_TTL (3600 s) after it is `done` or `failed`. `Job` has these fields:
+
+| Field | Description |
+| --- | --- |
+| `id` | `job_` and a random UUID in hex. |
+| `object` | `audio.job`. |
+| `status` | `queued`, `running`, `done` or `failed`. |
+| `created_at` | The time of the request, in Unix seconds. |
+| `chunks_done` | The number of chunks done. |
+| `chunks_total` | The number of chunks, or `null` before the split. |
+| `result` | The result in the `response_format` of the request, or `null`. |
+| `error` | The error form, or `null`. |
 
 **Configurations.** A configuration is one engine with one model. It can name one backend. A configuration with no backend runs on each backend that has the model. Each one has:
 
@@ -168,7 +203,11 @@ The result has no word list. The service uses word times only inside.
 | `max_chunk_s` | The maximum chunk length, with the overlap. |
 | `capabilities` | `language_detection`, `prompt`, `word_times`. |
 
-`GET /v1/models` returns only the allowed configurations, with these properties as added fields.
+`GET /v1/models` returns the OpenAI list form: `object` is `list`, and `data` has one entry for each allowed configuration and one for `auto`.
+
+- Each entry has the OpenAI fields `id`, `object` (`model`), `created` (the start time of the service) and `owned_by` (`gustaw_audio_service`).
+- The entry of a configuration has the properties above as added fields. `capabilities` is a list. An entry has no `backend` if the configuration has none.
+- The entry of `auto` has only the added field `engine`, with the value of DEFAULT_ENGINE (`whisper`).
 
 Default set:
 
@@ -222,12 +261,16 @@ The class limits the backends that the request can use:
 
 **Slots.** The scheduler has two slots: the GPU and the NPU. Each slot runs one chunk. A chunk that runs is never stopped.
 
+**Ready requests.** A request is ready when its decode and its split are done. A chunk that runs again after a failure goes first on its backend ("Failures" in section 6.1.1).
+
 **Rules.** When a slot is free, the scheduler selects the next chunk in this order:
 
-1. **Performance.** The oldest performance request gets all its chunks before any other request. While a performance request is in work, no chunk of another request starts. If its configuration allows both backends, it uses both slots, and its chunks can finish out of order.
-2. **Grace.** After the last performance request is complete, the GPU takes no chunk of another class for PERFORMANCE_PREFERENCE_REQUEST_GRACE (60 s). The NPU stays in use.
-3. **Normal.** The oldest normal request gets its chunks on the GPU, one at a time, until it is complete.
-4. **Background.** The oldest background request gets its chunks one at a time, until it is complete. It runs on the NPU beside a normal request on the GPU. A background request that needs the GPU runs only when no normal request waits.
+1. **Performance.** The oldest performance request gets all its chunks before any other request. A performance request is in work from the time that the request list accepts it, also during its decode. While a performance request is in work, no chunk of another request starts. If its configuration allows both backends, it uses both slots, and its chunks can finish out of order.
+2. **Grace.** The grace starts when the last chunk of the last performance request ends. This also applies to a performance request that fails or is cancelled. For PERFORMANCE_PREFERENCE_REQUEST_GRACE (60 s), the GPU takes no chunk of another class. The NPU stays in use.
+3. **Normal.** The oldest ready normal request gets its chunks on the GPU, one at a time. A normal request that started keeps the GPU until it is complete. An older request that becomes ready later waits.
+4. **Background.** The oldest ready background request gets its chunks one at a time. A background request that started keeps its slot until it is complete. It runs on the NPU beside a normal request on the GPU. A background request that needs the GPU runs only when no normal request waits.
+
+The scheduler skips a normal or background request that is not ready.
 
 Result of the rules: a voice command waits for at most one chunk of another request, and only when no performance request came in the grace time before it.
 
@@ -237,23 +280,31 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 
 - ffmpeg runs as one process for each upload. The main process stays free for connections.
 - At most DECODE_CONCURRENCY (1) ffmpeg processes run at a time.
-- The decoded audio goes to a temporary file. The service deletes it when the request ends.
+- The decoded audio goes to a temporary file: raw float32 little-endian PCM, 16 kHz, mono. The service deletes the file when the request ends.
+- A WAV upload with 16 kHz mono 16-bit PCM skips ffmpeg. The main process changes its samples to the same file format.
+- If ffmpeg cannot read the upload, the request gets `400` with the code `decode_failed`.
 - A request enters the request list at once. Its chunks are ready for the scheduler after the decode.
 
 **Split.** The maximum chunk length is `max_chunk_s` of the configuration.
 
-- Audio that is not longer than the maximum is one chunk.
-- The splitter cuts at a silence that lies after the middle of the maximum chunk length. A voice activity detector finds the silence.
-- If there is no such silence, the splitter cuts at the maximum length. The next chunk then starts OVERLAP (4 s) before the cut.
+- Audio that is not longer than the maximum is one chunk. The splitter runs no voice activity detector on it.
+- The voice activity detector is Silero VAD v5 in the ONNX format. OpenVINO runs it in the main process on the device VAD_DEVICE (`CPU`).
+- A silence is a pause of MIN_SILENCE (0.3 s) or longer.
+- The window of a cut starts at the middle of the maximum chunk length and ends at the maximum. The splitter selects the last silence in the window. It cuts at the middle of that silence.
+- If there is no silence in the window, the splitter cuts at the maximum length. The next chunk then starts OVERLAP (4 s) before the cut.
 
-**Merge.** The merger puts the chunk results in the order of the audio.
+**Merge.** The merger puts the chunk results in the order of the audio. All times of the result are from the start of the audio.
 
 - After a cut at a silence, it joins the texts.
-- After a cut with an overlap, it looks for the same words in both texts, from the start of the overlap. It joins at the first match.
+- After a cut with an overlap, it compares normalized words: lowercase and with no punctuation.
+  - It takes the words of the first chunk that lie in the overlap by their word times.
+  - It looks for the first run of MERGE_MIN_MATCH_WORDS (2) words that is in both texts.
+  - It joins the first chunk up to the match with the second chunk from the match.
+  - It removes or shortens the segments of the second chunk before the join.
 - With no match, it joins at the start of the overlap by the word times.
 - With no match and no word times, it keeps both texts and adds a warning.
 
-**Language.** Each chunk detects its own language. Each segment carries the language of its chunk.
+**Language.** Each chunk detects its own language. Each segment carries the language of its chunk. The language of the result is the language with the most audio. The count uses the length of each chunk with no overlap.
 
 #### 6.1.5 Speakers
 
@@ -307,7 +358,22 @@ The provider `none` answers `not_possible` to both. A real provider is a later d
 
 #### 6.2.2 Engine provider
 
-The interface to one speech engine on one backend. The configuration gives the provider and the backend of each worker. **MISSING:** the functions of the interface.
+The interface to one speech engine on one backend. The configuration gives the provider and the backend of each worker.
+
+| Function or property | In | Out |
+| --- | --- | --- |
+| capabilities | — | `language_detection`, `prompt`, `word_times` |
+| load | The model folder and the backend | — |
+| transcribe | Audio (float32 PCM, 16 kHz, mono), the language or none, the prompt or none | A chunk result |
+
+A chunk result has these fields. All times are in seconds from the start of the chunk.
+
+| Field | Description |
+| --- | --- |
+| `text` | The text of the chunk. |
+| `language` | The detected or forced language, or none. |
+| `segments` | A list. Each segment has `start`, `end` and `text`. |
+| `words` | A list, or none. Each word has `start`, `end` and `word`. |
 
 ## 7. Key flows
 
@@ -364,12 +430,14 @@ sequenceDiagram
 | --- | --- |
 | `server.host`, `server.port` | SERVICE_HOST, SERVICE_PORT |
 | `configurations.<id>` | `engine`, `model`, `backend` (optional), `quality`, `max_chunk_s` |
-| `models.<name>` | The Hugging Face repository and the revision of each model |
+| `models.<name>` | The Hugging Face repository and the revision of each model, also of the voice activity detector. A revision is a commit ID. |
+| `workers.chunk_timeout_s` | CHUNK_TIMEOUT |
 | `selection.default_engine`, `selection.default_preferences` | DEFAULT_ENGINE, DEFAULT_PREFERENCES |
 | `requests.limit`, `requests.non_performance_limit`, `requests.retry_after_s` | REQUEST_LIMIT, NON_PERFORMANCE_REQUEST_LIMIT, RETRY_AFTER |
 | `scheduler.performance_preference_request_grace_s` | PERFORMANCE_PREFERENCE_REQUEST_GRACE |
 | `decode.concurrency`, `decode.max_upload_mb` | DECODE_CONCURRENCY, MAX_UPLOAD |
-| `split.overlap_s` | OVERLAP |
+| `split.overlap_s`, `split.min_silence_s`, `split.vad_device` | OVERLAP, MIN_SILENCE, VAD_DEVICE |
+| `merge.min_match_words` | MERGE_MIN_MATCH_WORDS |
 | `jobs.result_ttl_s` | JOB_RESULT_TTL |
 | `speakers.provider`, `speakers.min_sample_s` | SPEAKER_PROVIDER, MIN_SAMPLE_SECONDS |
 | `persona_db.url` | PERSONA_DB_URL |
@@ -379,17 +447,30 @@ sequenceDiagram
 ### 9.1 Container
 
 - One Docker container on nuc15, with the host network.
-- Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU). The image holds the user-space NPU driver.
-- The image holds the code. `update.sh` on the host pulls, builds and starts the container. A restart of the container does not update the code.
+- The base image is `ubuntu:26.04`. Python 3.14 and the GPU compute runtime come from the distribution.
+- The image holds the user-space NPU driver from a pinned release of `intel/linux-npu-driver`.
+- Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
+- The container runs as the user of the clone on the host. It also gets the groups `render` and `video` of the host.
+- The models folder is the Docker volume `audio_service_models` at `/models`.
+- The temporary audio files are in a `tmpfs` at `/tmp/audio`.
+- The image holds only committed code. A restart of the container does not update the code.
 - `compose.yaml` of this project defines the container, with the restart policy `unless-stopped`.
-- The service downloads its models at the first start.
+- The service downloads its models at the start, if they are not in the models folder. `run.sh download` does the same download. A failed download stops the service with an exit code that is not zero.
+
+**Update.** `update.sh` on the host does these steps. With `--dry-run`, it only shows the steps.
+
+1. It checks the clone: a branch and no local changes.
+2. It pulls the branch with `git pull --ff-only`.
+3. It writes `git archive` of the current commit into `.local_assets/build/`. This is the build context.
+4. It finds the user ID and the group ID of the clone, and the group IDs of `render` and `video`.
+5. It runs `docker compose build` and `docker compose up -d`.
 
 | Dependency | Container | Use |
 | --- | --- | --- |
 | Python 3.14, aiohttp | Main process | HTTP server |
 | OpenVINO, OpenVINO GenAI | Workers | Inference on the GPU and the NPU |
 | ffmpeg | Main process | Decode |
-| A voice activity detector model | Main process | Split at a silence |
+| Silero VAD v5 (ONNX), OpenVINO | Main process | Split at a silence |
 | Intel NPU driver (user space) | Workers | NPU |
 
 ### 9.2 Memory
@@ -412,7 +493,7 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 ## 11. Open issues
 
 - **MISSING:** the real speaker provider, and how the scheduler plans its work on the GPU or the NPU.
-- **MISSING:** the voice activity detector of the splitter.
+- Not measured: Silero VAD on the CPU, the GPU and the NPU of nuc15. The measurement decides VAD_DEVICE. A GPU or NPU device runs outside the slots of the scheduler.
 - Whisper large-v3 returned Croatian and wrong text for one 5.6 s Polish clip. Whisper turbo was correct.
 - Not measured: the error rate of Parakeet for Polish on a large set.
 - Not measured: Whisper and Parakeet with noise or silence.
@@ -434,6 +515,10 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | DECODE_CONCURRENCY | 1 | processes | `decode.concurrency` | Maximum number of ffmpeg processes |
 | MAX_UPLOAD | 30 | MB | `decode.max_upload_mb` | Maximum size of an upload |
 | OVERLAP | 4 | s | `split.overlap_s` | Overlap of two chunks after a cut with no silence |
+| MIN_SILENCE | 0.3 | s | `split.min_silence_s` | Minimum length of a pause that the splitter can cut at |
+| VAD_DEVICE | `CPU` | — | `split.vad_device` | OpenVINO device of the voice activity detector |
+| MERGE_MIN_MATCH_WORDS | 2 | words | `merge.min_match_words` | Minimum number of matching words for a join after an overlap |
+| CHUNK_TIMEOUT | 300 | s | `workers.chunk_timeout_s` | Maximum time of a worker for one chunk |
 | JOB_RESULT_TTL | 3600 | s | `jobs.result_ttl_s` | Time that the result of a job stays |
 | SPEAKER_PROVIDER | `none` | — | `speakers.provider` | Speaker provider |
 | MIN_SAMPLE_SECONDS | 3 | s | `speakers.min_sample_s` | Minimum audio length for a submission to Persona DB |
