@@ -10,11 +10,11 @@ None.
 
 | Test | Description | API |
 | --- | --- | --- |
-| **MISSING:** a component test of `POST /v1/audio/transcriptions` | The answer and the errors of `POST /v1/audio/transcriptions`. | `POST /v1/audio/transcriptions` |
-| **MISSING:** a component test of `POST /v1/audio/jobs` | The answer and the errors of `POST /v1/audio/jobs`. | `POST /v1/audio/jobs` |
-| **MISSING:** a component test of `GET /v1/audio/jobs/{id}` | The answer and the errors of `GET /v1/audio/jobs/{id}`. | `GET /v1/audio/jobs/{id}` |
-| **MISSING:** a component test of `DELETE /v1/audio/jobs/{id}` | The answer and the errors of `DELETE /v1/audio/jobs/{id}`. | `DELETE /v1/audio/jobs/{id}` |
-| **MISSING:** a component test of `GET /v1/models` | The answer and the errors of `GET /v1/models`. | `GET /v1/models` |
+| **MISSING:** a component test of `POST /v1/audio/transcriptions` | Calls `POST /v1/audio/transcriptions` with valid input and with each error case of section 6.1.1. Expected: the answer of each case as section 6.1.1 gives it. | `POST /v1/audio/transcriptions` |
+| **MISSING:** a component test of `POST /v1/audio/jobs` | Calls `POST /v1/audio/jobs` with valid input and with each error case of section 6.1.1. Expected: the answer of each case as section 6.1.1 gives it. | `POST /v1/audio/jobs` |
+| **MISSING:** a component test of `GET /v1/audio/jobs/{id}` | Calls `GET /v1/audio/jobs/{id}` with valid input and with each error case of section 6.1.1. Expected: the answer of each case as section 6.1.1 gives it. | `GET /v1/audio/jobs/{id}` |
+| **MISSING:** a component test of `DELETE /v1/audio/jobs/{id}` | Calls `DELETE /v1/audio/jobs/{id}` with valid input and with each error case of section 6.1.1. Expected: the answer of each case as section 6.1.1 gives it. | `DELETE /v1/audio/jobs/{id}` |
+| **MISSING:** a component test of `GET /v1/models` | Calls `GET /v1/models` with valid input and with each error case of section 6.1.1. Expected: the answer of each case as section 6.1.1 gives it. | `GET /v1/models` |
 
 ## 3. Functional tests
 
