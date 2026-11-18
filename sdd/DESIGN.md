@@ -14,7 +14,7 @@ The audio service changes speech to text for several clients. A client sends aud
 - Quality attributes: none defined. This project has no QAS.
 - Constraints:
   - Target machine: nuc15, with one Intel GPU and one Intel NPU. No engine runs on the CPU.
-  - The GPU runs one chunk at a time. The NPU runs one chunk at a time. Section 9.3 gives the measurements behind this.
+  - The GPU runs one chunk at a time. The NPU runs one chunk at a time.
   - Whisper runs only on the GPU. Parakeet runs on the GPU and on the NPU.
   - The service listens on `127.0.0.1` only, with no TLS and no authentication.
   - The service needs no mounted media folder. A client uploads its audio.
@@ -62,7 +62,7 @@ flowchart TD
 - **Models folder:** the downloaded models and the compile caches of OpenVINO. It is a Docker volume.
 - **Temporary audio files:** the decoded audio of each request, inside the container.
 
-Each configuration has its own process because Whisper is about two times slower when other GPU models are loaded in the same process (section 9.3).
+Each configuration has its own process.
 
 ## 5. Components (C4 level 3)
 
@@ -404,26 +404,6 @@ Measured on nuc15 with the default set, one process for each configuration, idle
 | Total | 10.7 GB |
 
 The first compile for the NPU after a model or driver change needs about 6 GB more for about 35 s.
-
-### 9.3 Measurements on nuc15
-
-The design rules come from these measurements (OpenVINO 2026.4.1, 30 s Polish clip, median):
-
-| Measurement | Result |
-| --- | --- |
-| Whisper turbo, GPU, alone | 1.0 to 1.2 s |
-| Whisper large-v3, GPU, alone | 4.2 s |
-| Parakeet, GPU, alone | 0.23 to 0.29 s |
-| Parakeet, NPU (32 s window), alone | 0.58 s |
-| Whisper turbo while the NPU works | 1.31 s |
-| Two chunks at the same time on the GPU | 1.03 to 1.24 times faster than in sequence; each chunk slower; one pair not reliable |
-| Whisper turbo with four engines in one process | 1.87 to 1.93 s |
-| Whisper turbo with four processes | 1.00 to 1.18 s |
-| Whisper on the CPU, one thread | 21 to 35 s |
-| Parakeet, one call with 63 s of audio | Text missing; 38 s was complete |
-| Parakeet on the NPU | Only with a fixed input length |
-| Parakeet, 8-bit model | Not usable |
-| Stop of a chunk that runs | Whisper: only without timestamps. Parakeet: not possible. |
 
 ## 10. Architecture decisions
 
