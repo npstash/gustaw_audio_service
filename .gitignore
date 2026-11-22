@@ -1,0 +1,8 @@
+# Python virtual environments
+.venv/
+
+# Python bytecode and build metadata
+*.egg-info/
+
+# Generated and intermediate files, also the models on the host
+.local_assets/

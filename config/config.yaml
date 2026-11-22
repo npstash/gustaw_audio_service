@@ -1,0 +1,76 @@
+# Configuration of the audio service. It holds no secrets.
+# The comments give the name of each value. sdd/DESIGN.md, section 12, defines the names.
+
+server:
+  host: 127.0.0.1          # SERVICE_HOST
+  port: 38445              # SERVICE_PORT
+
+# A configuration is one engine with one model. "model" is a key of "models".
+configurations:
+  whisper-turbo-gpu:
+    engine: whisper
+    model: whisper-large-v3-turbo
+    backend: GPU
+    quality: fast
+    max_chunk_s: 30
+  whisper-large-v3-gpu:
+    engine: whisper
+    model: whisper-large-v3
+    backend: GPU
+    quality: accurate
+    max_chunk_s: 30
+
+# The Hugging Face repository and the revision (a full commit ID) of each model.
+# "files" limits the download to these files. Without "files", the download gets the full repository.
+models:
+  whisper-large-v3-turbo:
+    repo: OpenVINO/whisper-large-v3-turbo-fp16-ov
+    revision: 0250c28d68c7c10d6b5cb39707e876c0c66ab6f8
+  whisper-large-v3:
+    repo: OpenVINO/whisper-large-v3-fp16-ov
+    revision: 220761e60602a5ca694c409d5f424563b75d6820
+  # The voice activity detector: Silero VAD v5 in the ONNX format.
+  # The file is the same as silero_vad.onnx of the release v5.1.2 of snakers4/silero-vad.
+  silero-vad:
+    repo: deepghs/silero-vad-onnx
+    revision: 193243f7d961b15e6de789d3f90cb0ee867e7b62
+    files:
+      - silero_vad.onnx
+
+workers:
+  chunk_timeout_s: 300     # CHUNK_TIMEOUT
+
+selection:
+  default_engine: whisper  # DEFAULT_ENGINE
+  default_preferences:     # DEFAULT_PREFERENCES
+    - performance
+
+requests:
+  limit: 8                 # REQUEST_LIMIT
+  non_performance_limit: 4 # NON_PERFORMANCE_REQUEST_LIMIT
+  retry_after_s: 5         # RETRY_AFTER
+
+scheduler:
+  performance_preference_request_grace_s: 60  # PERFORMANCE_PREFERENCE_REQUEST_GRACE
+
+decode:
+  concurrency: 1           # DECODE_CONCURRENCY
+  max_upload_mb: 30        # MAX_UPLOAD
+
+split:
+  overlap_s: 4             # OVERLAP
+  min_silence_s: 0.3       # MIN_SILENCE
+  vad_device: CPU          # VAD_DEVICE
+
+merge:
+  min_match_words: 2       # MERGE_MIN_MATCH_WORDS
+
+jobs:
+  result_ttl_s: 3600       # JOB_RESULT_TTL
+
+speakers:
+  provider: none           # SPEAKER_PROVIDER
+  min_sample_s: 3          # MIN_SAMPLE_SECONDS
+
+persona_db:
+  url: http://127.0.0.1:38446  # PERSONA_DB_URL

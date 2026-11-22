@@ -1,0 +1,219 @@
+"""Tests of the load and the validation of the configuration."""
+
+import copy
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from ruamel.yaml import YAML
+
+from audio_service.config import DEFAULT_CONFIG_PATH, VAD_MODEL, Config, ConfigError, load_config, parse_config
+
+Data = dict[str, object]
+
+
+def _default_data() -> Data:
+    data: object = YAML(typ="safe").load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _section(data: Data, *keys: str) -> Data:
+    value: object = data
+    for key in keys:
+        assert isinstance(value, dict)
+        value = value[key]
+    assert isinstance(value, dict)
+    return value
+
+
+def test_default_config_has_the_design_defaults() -> None:
+    config = load_config()
+    assert config.server.host == "127.0.0.1"
+    assert config.server.port == 38445
+    assert config.workers.chunk_timeout_s == 300
+    assert config.selection.default_engine == "whisper"
+    assert config.selection.default_preferences == ("performance",)
+    assert (config.requests.limit, config.requests.non_performance_limit, config.requests.retry_after_s) == (8, 4, 5)
+    assert config.scheduler.performance_preference_request_grace_s == 60
+    assert (config.decode.concurrency, config.decode.max_upload_mb) == (1, 30)
+    assert (config.split.overlap_s, config.split.min_silence_s, config.split.vad_device) == (4, 0.3, "CPU")
+    assert config.merge.min_match_words == 2
+    assert config.jobs.result_ttl_s == 3600
+    assert (config.speakers.provider, config.speakers.min_sample_s) == ("none", 3)
+    assert config.persona_db.url == "http://127.0.0.1:38446"
+
+
+def test_default_config_has_the_whisper_configurations() -> None:
+    config = load_config()
+    assert set(config.configurations) == {"whisper-turbo-gpu", "whisper-large-v3-gpu"}
+    turbo = config.configurations["whisper-turbo-gpu"]
+    large = config.configurations["whisper-large-v3-gpu"]
+    assert (turbo.engine, turbo.backend, turbo.quality, turbo.max_chunk_s) == ("whisper", "GPU", "fast", 30)
+    assert (large.engine, large.backend, large.quality, large.max_chunk_s) == ("whisper", "GPU", "accurate", 30)
+    for item in config.configurations.values():
+        assert item.model in config.models
+
+
+def test_default_config_pins_each_model_to_a_commit() -> None:
+    config = load_config()
+    assert VAD_MODEL in config.models
+    assert config.models[VAD_MODEL].files == ("silero_vad.onnx",)
+    for model in config.models.values():
+        assert len(model.revision) == 40
+        int(model.revision, 16)
+
+
+def test_config_is_frozen() -> None:
+    config = load_config()
+    with pytest.raises(AttributeError):
+        config.server.port = 1  # type: ignore[misc]
+
+
+def _break_unknown_top_key(data: Data) -> None:
+    data["extra"] = 1
+
+
+def _break_unknown_nested_key(data: Data) -> None:
+    _section(data, "server")["extra"] = 1
+
+
+def _break_missing_key(data: Data) -> None:
+    del _section(data, "requests")["limit"]
+
+
+def _break_port_type(data: Data) -> None:
+    _section(data, "server")["port"] = "38445"
+
+
+def _break_port_range(data: Data) -> None:
+    _section(data, "server")["port"] = 70000
+
+
+def _break_bool_as_integer(data: Data) -> None:
+    _section(data, "requests")["limit"] = True
+
+
+def _break_negative_number(data: Data) -> None:
+    _section(data, "split")["overlap_s"] = -1
+
+
+def _break_zero_number(data: Data) -> None:
+    _section(data, "workers")["chunk_timeout_s"] = 0
+
+
+def _break_engine(data: Data) -> None:
+    _section(data, "configurations", "whisper-turbo-gpu")["engine"] = "vosk"
+
+
+def _break_backend(data: Data) -> None:
+    _section(data, "configurations", "whisper-turbo-gpu")["backend"] = "CPU"
+
+
+def _break_whisper_on_npu(data: Data) -> None:
+    _section(data, "configurations", "whisper-turbo-gpu")["backend"] = "NPU"
+
+
+def _break_quality(data: Data) -> None:
+    _section(data, "configurations", "whisper-turbo-gpu")["quality"] = "best"
+
+
+def _break_model_reference(data: Data) -> None:
+    _section(data, "configurations", "whisper-turbo-gpu")["model"] = "unknown"
+
+
+def _break_auto_id(data: Data) -> None:
+    configurations = _section(data, "configurations")
+    configurations["auto"] = configurations["whisper-turbo-gpu"]
+
+
+def _break_no_configurations(data: Data) -> None:
+    data["configurations"] = {}
+
+
+def _break_short_revision(data: Data) -> None:
+    _section(data, "models", "whisper-large-v3")["revision"] = "main"
+
+
+def _break_missing_vad(data: Data) -> None:
+    del _section(data, "models")[VAD_MODEL]
+
+
+def _break_files_type(data: Data) -> None:
+    _section(data, "models", VAD_MODEL)["files"] = "silero_vad.onnx"
+
+
+def _break_preference_label(data: Data) -> None:
+    _section(data, "selection")["default_preferences"] = ["fastest"]
+
+
+def _break_default_engine(data: Data) -> None:
+    _section(data, "selection")["default_engine"] = "parakeet"
+
+
+def _break_request_limits(data: Data) -> None:
+    _section(data, "requests")["non_performance_limit"] = 9
+
+
+def _break_root_type(data: Data) -> None:
+    data.clear()
+
+
+BREAKS: list[Callable[[Data], None]] = [
+    _break_unknown_top_key,
+    _break_unknown_nested_key,
+    _break_missing_key,
+    _break_port_type,
+    _break_port_range,
+    _break_bool_as_integer,
+    _break_negative_number,
+    _break_zero_number,
+    _break_engine,
+    _break_backend,
+    _break_whisper_on_npu,
+    _break_quality,
+    _break_model_reference,
+    _break_auto_id,
+    _break_no_configurations,
+    _break_short_revision,
+    _break_missing_vad,
+    _break_files_type,
+    _break_preference_label,
+    _break_default_engine,
+    _break_request_limits,
+    _break_root_type,
+]
+
+
+@pytest.mark.parametrize("break_data", BREAKS, ids=[item.__name__.removeprefix("_break_") for item in BREAKS])
+def test_invalid_config_raises_config_error(break_data: Callable[[Data], None]) -> None:
+    data = copy.deepcopy(_default_data())
+    break_data(data)
+    with pytest.raises(ConfigError):
+        parse_config(data)
+
+
+def test_zero_grace_is_valid() -> None:
+    data = copy.deepcopy(_default_data())
+    _section(data, "scheduler")["performance_preference_request_grace_s"] = 0
+    config: Config = parse_config(data)
+    assert config.scheduler.performance_preference_request_grace_s == 0
+
+
+def test_configuration_without_backend_is_valid() -> None:
+    data = copy.deepcopy(_default_data())
+    del _section(data, "configurations", "whisper-turbo-gpu")["backend"]
+    config = parse_config(data)
+    assert config.configurations["whisper-turbo-gpu"].backend is None
+
+
+def test_missing_file_raises_config_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="cannot read"):
+        load_config(tmp_path / "missing.yaml")
+
+
+def test_bad_yaml_raises_config_error(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("server: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="YAML"):
+        load_config(path)
