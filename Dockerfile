@@ -1,7 +1,14 @@
 # Image of the audio service.
 # The build context is .local_assets/build/ of the project, in the layout of the workspace.
 # update.sh fills it with git archive of this project.
-FROM ubuntu:26.04
+# The digest pins the base image, and APT_SNAPSHOT pins the apt packages to a snapshot of the Ubuntu archive.
+# Fixes of OS packages: set APT_SNAPSHOT to a newer time in UTC. A new base image: set its digest. Commit, then deploy.
+ARG BASE_IMAGE=ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+LABEL gustaw.base.image=${BASE_IMAGE}
+
+ARG APT_SNAPSHOT=20261128T000000Z
 
 # The user-space NPU driver: a pinned release of github.com/intel/linux-npu-driver for Ubuntu 26.04.
 ARG NPU_DRIVER_VERSION=1.38.0
@@ -18,7 +25,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Python 3.14, ffmpeg, and the GPU compute runtime (OpenCL and Level Zero) of the distribution.
 # libtbb12 is a dependency of the NPU compiler.
-RUN apt-get update \
+# ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. A failed snapshot stops the build.
+RUN apt-get update -q \
+    && apt-get install -y -q --no-install-recommends ca-certificates \
+    && apt-get update -q --snapshot "$APT_SNAPSHOT" --error-on=any \
+    && apt-get upgrade -y -q \
     && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates curl ffmpeg \
         intel-opencl-icd libze-intel-gpu1 libze1 libtbb12 \
     && rm -rf /var/lib/apt/lists/*
@@ -28,7 +39,7 @@ RUN mkdir /tmp/npu && cd /tmp/npu \
     && curl -fsSLO "https://github.com/intel/linux-npu-driver/releases/download/v${NPU_DRIVER_VERSION}/${NPU_DRIVER_ARCHIVE}" \
     && echo "${NPU_DRIVER_SHA256}  ${NPU_DRIVER_ARCHIVE}" | sha256sum -c - \
     && tar -xzf "${NPU_DRIVER_ARCHIVE}" \
-    && apt-get update \
+    && apt-get update -q --snapshot "$APT_SNAPSHOT" --error-on=any \
     && apt-get install -y --no-install-recommends ./intel-level-zero-npu_*.deb ./intel-driver-compiler-npu_*.deb \
     && rm -rf /tmp/npu /var/lib/apt/lists/*
 
