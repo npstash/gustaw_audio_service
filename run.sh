@@ -30,7 +30,7 @@ case "${1:-}" in
         venv
         # The Hugging Face client keeps its own files in the project.
         export HF_HOME="${HF_HOME:-$dir/.local_assets/huggingface}"
-        exec .venv/bin/python -m audio_service download "$@" ;;
+        exec .venv/bin/python -m gustaw_audio_service download "$@" ;;
     *)
         echo "usage: run.sh test [pytest args] | run.sh download; update.sh builds and runs the container" >&2
         exit 2 ;;

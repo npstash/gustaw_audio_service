@@ -451,7 +451,7 @@ sequenceDiagram
 - The image holds the user-space NPU driver from a pinned release of `intel/linux-npu-driver`.
 - Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
 - The container runs as the user of the clone on the host. It also gets the groups `render` and `video` of the host.
-- The models folder is the Docker volume `audio_service_models` at `/models`.
+- The models folder is the Docker volume `gustaw_audio_service_models` at `/models`.
 - The temporary audio files are in a `tmpfs` at `/tmp/audio`.
 - The image holds only committed code. A restart of the container does not update the code.
 - `compose.yaml` of this project defines the container, with the restart policy `unless-stopped`.

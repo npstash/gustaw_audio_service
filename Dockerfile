@@ -20,7 +20,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
     PATH=/opt/venv/bin:$PATH \
-    AUDIO_SERVICE_MODELS_DIR=/models \
+    GUSTAW_AUDIO_SERVICE_MODELS_DIR=/models \
     HF_HOME=/models/.huggingface
 
 # Python 3.14, ffmpeg, and the GPU compute runtime (OpenCL and Level Zero) of the distribution.
@@ -58,5 +58,5 @@ COPY workspace /workspace
 WORKDIR /workspace/projects/gustaw/gustaw_audio_service
 RUN pip install -r requirements.txt
 
-ENTRYPOINT ["python", "-m", "audio_service"]
+ENTRYPOINT ["python", "-m", "gustaw_audio_service"]
 CMD ["serve"]

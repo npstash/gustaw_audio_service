@@ -11,10 +11,10 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Protocol
 
-from audio_service.config import PROJECT_DIR, ModelSource
+from gustaw_audio_service.config import PROJECT_DIR, ModelSource
 
 # The environment variable that sets the models folder. The image sets it to /models.
-MODELS_DIR_ENV: str = "AUDIO_SERVICE_MODELS_DIR"
+MODELS_DIR_ENV: str = "GUSTAW_AUDIO_SERVICE_MODELS_DIR"
 DEFAULT_MODELS_DIR: Path = PROJECT_DIR / ".local_assets" / "models"
 REVISION_FILE: str = ".revision"
 

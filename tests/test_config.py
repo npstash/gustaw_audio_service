@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
-from audio_service.config import DEFAULT_CONFIG_PATH, VAD_MODEL, Config, ConfigError, load_config, parse_config
+from gustaw_audio_service.config import DEFAULT_CONFIG_PATH, VAD_MODEL, Config, ConfigError, load_config, parse_config
 
 Data = dict[str, object]
 

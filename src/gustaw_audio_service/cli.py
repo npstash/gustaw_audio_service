@@ -1,7 +1,7 @@
 """The command line of the service.
 
-  python -m audio_service download   download the models into the models folder
-  python -m audio_service serve      download the models, then start the service
+  python -m gustaw_audio_service download   download the models into the models folder
+  python -m gustaw_audio_service serve      download the models, then start the service
 """
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from audio_service.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
-from audio_service.download import (
+from gustaw_audio_service.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
+from gustaw_audio_service.download import (
     DownloadError,
     SnapshotFunction,
     download_models,
@@ -40,7 +40,7 @@ def _download(config_path: Path, snapshot: SnapshotFunction) -> int:
 
 def main(argv: Sequence[str] | None = None, snapshot: SnapshotFunction = hugging_face_snapshot) -> int:
     """Run one sub-command. Return the exit code."""
-    parser = argparse.ArgumentParser(prog="audio_service", description="The audio service.")
+    parser = argparse.ArgumentParser(prog="gustaw_audio_service", description="The audio service.")
     parser.add_argument(
         "--config", type=Path, default=DEFAULT_CONFIG_PATH, help="the configuration file"
     )

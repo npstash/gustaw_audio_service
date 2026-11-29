@@ -65,3 +65,5 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261118-16 Nestor f14580d6dd95 The model list has an entry for auto; an unknown model gives 404 model_not_found
 - 20261118-17 Nestor f14580d6dd95 The container runs as the user of the host clone, with the models in a Docker volume and the temporary audio in a tmpfs
 - 20261118-18 Nestor f14580d6dd95 The image holds only committed code; update.sh builds it from git archive of the current commit
+- 20261129-01 Nestor 0186dadfc5d4 The Python package is gustaw_audio_service, and the environment variable of the models folder is GUSTAW_AUDIO_SERVICE_MODELS_DIR
+- 20261129-02 Opus-5.5 0186dadfc5d4 The Docker volume of the models is gustaw_audio_service_models

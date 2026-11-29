@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from audio_service import cli
-from audio_service.config import DEFAULT_CONFIG_PATH, ModelSource, load_config
-from audio_service.download import (
+from gustaw_audio_service import cli
+from gustaw_audio_service.config import DEFAULT_CONFIG_PATH, ModelSource, load_config
+from gustaw_audio_service.download import (
     DEFAULT_MODELS_DIR,
     MODELS_DIR_ENV,
     REVISION_FILE,
