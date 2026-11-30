@@ -89,6 +89,10 @@ flowchart TD
         MRG --> SPK[speakers]
         SPK --> PC[persona client]
         API --> JOBS[job store]
+        API --> TR[transcription]
+        TR --> SEL
+        TR --> RL
+        TR --> DEC
     end
 ```
 
@@ -103,6 +107,7 @@ flowchart TD
 - **speakers:** the speaker provider and the build of the dialogue (section 6.1.5).
 - **persona client:** the calls to Persona DB.
 - **job store:** the jobs and their results, in memory.
+- **transcription:** the owner of each request from its acceptance to its result: selection, request list, decode, split, chunk scheduler, worker pool, merge (section 6.2.6).
 
 ### 5.2 Worker
 
@@ -147,7 +152,7 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | `preferences` | no | Added field. An ordered list of the labels `performance`, `quality`, `background`, separated by commas. |
 | `speakers` | no | Added field. `none` (default), `identify` or `diarize`. |
 
-A function that the configuration does not support is not an error. The result says that it was not possible. A `prompt` for a configuration with no `prompt` capability has no effect. The result then gets a warning.
+A function that the configuration does not support is not an error. The result says that it was not possible. A `prompt` for a configuration with no `prompt` capability has no effect. The result then gets a warning with the code `prompt_ignored`.
 
 **Result.** `verbose_json` returns:
 
@@ -158,7 +163,7 @@ A function that the configuration does not support is not an error. The result s
 | `duration` | The length of the audio in seconds. |
 | `segments` | A list. Each segment has `start`, `end`, `text` and `language`. |
 | `model` | Added field. The ID of each configuration that did the work. |
-| `warnings` | Added field. A list, e.g. a merge that kept the text of an overlap two times. |
+| `warnings` | Added field. A list. Each warning has `code` and `message`. The codes: `overlap_text_kept` (a merge kept the text of an overlap two times), `prompt_ignored` (a configuration of the request has no `prompt` capability). |
 | `speakers_status` | Added field, only on request. `done` or `not_possible`, with a `reason`. |
 | `speakers` | Added field, only on request. A list. Each entry has a label of this result (`S1`), `identity` (the ID in Persona DB, or `null`), `metadata` (or `null`) and `score`. |
 | `dialogue` | Added field, only for `diarize`. A list of turns. Each turn has `speaker`, `start`, `end` and `text`. |
@@ -182,6 +187,7 @@ The result has no word list. The service uses word times only inside.
 - The service starts the worker again and runs the chunk again, one time. The chunk runs on the new worker before each other chunk of that backend.
 - If the chunk fails again, a synchronous request gets `500` with the error form. A job gets the state `failed`, with the error. The other chunks of the request are not run.
 - The other requests continue. A request on the same backend waits for the new worker.
+- If the new worker does not load its model, each other ready request that can use only that worker fails with the same error. A request that decodes and a request with a worker on another backend continue.
 
 **Cancellation.** A synchronous client closes the connection, or a client deletes a job that is not done:
 
@@ -195,7 +201,7 @@ The result has no word list. The service uses word times only inside.
 | --- | --- |
 | `id` | `job_` and a random UUID in hex. |
 | `object` | `audio.job`. |
-| `status` | `queued`, `running`, `done` or `failed`. |
+| `status` | `queued` (from the acceptance to the start of the first chunk), `running`, `done` or `failed`. |
 | `created_at` | The time of the request, in Unix seconds. |
 | `chunks_done` | The number of chunks done. |
 | `chunks_total` | The number of chunks, or `null` before the split. |
@@ -237,12 +243,12 @@ The same model must behave in the same way on each backend: the same limits and 
 
 The selection gives each request a configuration and a class.
 
-**Class.** The speed labels are `performance` and `background`. If both are present, the first one wins.
+**Class.** The speed labels are `performance` and `background`.
 
 | Class | Condition |
 | --- | --- |
-| performance | The speed label is `performance`. |
-| background | The speed label is `background`. |
+| performance | The label `performance` is at any place. |
+| background | The label `background` is present, and `performance` is not. |
 | normal | No speed label. |
 
 **Configuration.**
@@ -252,7 +258,8 @@ The selection gives each request a configuration and a class.
   - With no backend in the configuration, the request can use each backend that has the model.
 - `model` is `auto`: the engine is DEFAULT_ENGINE (`whisper`). The service never selects between engines itself.
   - If `quality` comes before `performance`, or `performance` is not present, the model is the `accurate` one of the engine.
-  - If `performance` comes before `quality`, or `quality` is not present, the model is the `fast` one.
+  - If `performance` comes before `quality`, or `quality` is not present, the model is the `fast` one. With neither label, the model is the `fast` one.
+  - If the engine has more than one model of the selected quality, the first one of the configuration file applies.
   - If no label is present, the labels of DEFAULT_PREFERENCES (`performance`) apply.
   - If the engine has only one quality, `quality` has no effect.
   - The request can use each backend that has the selected model.
@@ -264,6 +271,10 @@ The class limits the backends that the request can use:
 - A performance request uses the GPU. It also uses the NPU, if its configuration allows.
 - A normal request uses the GPU.
 - A background request uses the NPU. It uses the GPU only if its model has no NPU configuration.
+- If the configuration of the request has no worker on the backend of its class, the request uses the backends of its configuration. E.g. a normal request for `parakeet-npu` uses the NPU.
+- The maximum chunk length is the smallest `max_chunk_s` of the configurations of these backends.
+
+**Field values.** The labels of `preferences` are separated by commas. The white space around a label has no effect. A field with no text or only white space has no labels. An empty label or an unknown label gives `400` `invalid_value`. An empty `model` gives the same answer.
 
 #### 6.1.3 Request list and chunk scheduler
 
@@ -279,6 +290,12 @@ The class limits the backends that the request can use:
 2. **Grace.** The grace starts when the last chunk of the last performance request ends. This also applies to a performance request that fails or is cancelled. For PERFORMANCE_PREFERENCE_REQUEST_GRACE (60 s), the GPU takes no chunk of another class. The NPU stays in use.
 3. **Normal.** The oldest ready normal request gets its chunks on the GPU, one at a time. A normal request that started keeps the GPU until it is complete. An older request that becomes ready later waits.
 4. **Background.** The oldest ready background request gets its chunks one at a time. A background request that started keeps its slot until it is complete. It runs on the NPU beside a normal request on the GPU. A background request that needs the GPU runs only when no normal request waits.
+
+Details of the rules:
+
+- A request that started keeps its slot against the requests of its class and of the classes after it. A request of an earlier rule gets the slot after the chunk that runs. Thus a ready normal request gets the GPU after one chunk of a background request.
+- A normal request that uses the NPU (section 6.1.2, "Backend") comes before a background request on the NPU.
+- The GPU takes no chunk of another class while a chunk of a performance request runs. This also applies after the end of that request.
 
 The scheduler skips a normal or background request that is not ready.
 
@@ -354,14 +371,15 @@ If Persona DB is not reachable, the service returns the transcript. The speakers
 | Component | Interface | Used by |
 | --- | --- | --- |
 | api | The operations of section 6.1.1 | clients |
-| selection | The configuration and the class of a request (section 6.1.2) | api |
-| decoder | Audio in, a temporary file of decoded audio out (section 6.2.5) | api |
-| splitter | Decoded audio in, chunks out (sections 6.1.4, 6.2.5) | request list |
-| request list | Add a request, the limits, the state of each request | api, chunk scheduler |
-| chunk scheduler | The next chunk and its backend (section 6.1.3) | worker pool |
-| worker pool | Start the workers, run a chunk on a worker, restart a worker, stop (section 6.2.3) | chunk scheduler, api |
+| transcription | Submit a request, its state and progress, its result, cancel (section 6.2.6) | api |
+| selection | The configuration and the class of a request (sections 6.1.2, 6.2.6) | transcription |
+| decoder | Audio in, a temporary file of decoded audio out (section 6.2.5) | transcription |
+| splitter | Decoded audio in, chunks out (sections 6.1.4, 6.2.5) | transcription |
+| request list | Add a request, the limits, the state of each request (section 6.2.6) | transcription, chunk scheduler |
+| chunk scheduler | The next chunk and its backend (sections 6.1.3, 6.2.6) | transcription |
+| worker pool | Start the workers, run a chunk on a worker, restart a worker, stop (section 6.2.3) | transcription, api |
 | worker | The messages on the pipe (section 6.2.4) | worker pool |
-| merger | Chunk results in, the result of the request out (sections 6.1.4, 6.2.5) | request list |
+| merger | Chunk results in, the result of the request out (sections 6.1.4, 6.2.5) | transcription |
 | speakers | The speakers of a request (section 6.1.5) | api |
 | persona client | The calls to Persona DB (section 6.1.5) | speakers |
 | job store | Store, read and delete a job and its result | api |
@@ -553,13 +571,85 @@ The splitter finds the silences with a hysteresis of the defaults of `get_speech
 | `words` | Each word has `start`, `end` and `word`; none if a chunk has no word times. Only for the service. |
 | `warnings` | Each warning has `code` and `message`. The code `overlap_text_kept`: the text of an overlap can be in the result two times. |
 
-**Use by the request owner.** The request list or the api does these steps for each request:
+**Use by the request owner.** The transcription (section 6.2.6) does these steps for each request:
 
 1. `decode` the upload. `DecodeError` gives `400` `decode_failed`.
 2. `split` the audio with `max_chunk_s` of the configuration.
 3. For each chunk, `read` its audio and give it to `run` of the worker pool (section 6.2.3).
 4. `merge` the chunk results.
 5. `close` the audio in each case.
+
+#### 6.2.6 Transcription, selection, request list and chunk scheduler
+
+The interface is the abstract classes of `main/transcription.py`. `ScheduledTranscriptionService` of `main/service.py` implements it. The functions with `async` are coroutines of the event loop of the main process. Each step runs in that loop. The only threads are the threads of the decoder, the splitter and the worker pool.
+
+**Transcription service.**
+
+| Function | In | Out |
+| --- | --- | --- |
+| `submit` (`async`) | The upload as bytes, `TranscriptionForm` | `RequestHandle` at once, before the decode. Else `InvalidValueError`, `ModelNotFoundError` or `RequestListFullError` |
+| `close` | — | — Cancels each request in the request list. A later `submit` raises `RuntimeError`. |
+
+`TranscriptionForm` has the fields `model`, `preferences` (the text of the field, or none), `language` and `prompt` (each one or none). The api validates the other fields.
+
+`ScheduledTranscriptionService.from_config` makes the service from the configuration (section 8.2), the decoder, the splitter, the merger, the worker pool and a clock. Each configuration with a backend must have a worker in the pool, else `ValueError`.
+
+**Request handle.**
+
+| Function or property | Out |
+| --- | --- |
+| `selection` | The `Selection` of the request |
+| `status` | `RequestState`: `queued`, `running`, `done` or `failed` (section 6.1.1, "Jobs"). A cancelled request keeps its state. |
+| `cancelled` | True after `cancel` of a request that was not done or failed |
+| `chunks_done`, `chunks_total` | The number of chunk results, and the number of chunks or none before the split |
+| `configurations` | The ID of each configuration that gave a chunk result, in the order of the first result. The api writes it into `model` of the result. |
+| `error` | The error of a failed request, or none |
+| `result()` (`async`) | The `Transcript` (section 6.2.5). Else the error of the request, or `RequestCancelledError` after `cancel`. |
+| `cancel()` | — |
+
+- A cancellation of a call of `result` does not cancel the request. The api calls `cancel` when a client closes the connection or deletes a job.
+- `cancel` removes the request from the request list at once. A decode stops. During the split, the audio closes after the split returns. Else the audio closes at once.
+- Each path closes the decoded audio: done, failed and cancelled.
+
+**Errors.** The errors of `main/errors.py` are `ServiceError` with the fields `status`, `error_type`, `code`, `message` and `param`. The api maps each one 1:1 to the error form of section 6.1.1.
+
+| Error | Status, `code` | Cause |
+| --- | --- | --- |
+| `InvalidValueError` | `400`, `invalid_value` | An empty `model`, an unknown or empty label, `quality` with a configuration ID |
+| `ModelNotFoundError` | `404`, `model_not_found` | A `model` that is not `auto` and not a configuration, or a selected model with no worker |
+| `RequestListFullError` | `429`, `request_list_full` | A limit of the request list. The field `retry_after_s` is RETRY_AFTER (5 s). |
+| `DecodeFailedError` | `400`, `decode_failed` | `DecodeError` of the decoder |
+| `RequestChunkFailedError` | `500`, `chunk_failed` | `ChunkFailedError` of the worker pool, in the field `cause` |
+
+`RequestCancelledError` is not a `ServiceError`. Another error of a request, e.g. `WorkerPoolStoppedError`, is not a `ServiceError` either.
+
+**Selection.** The module `main/selection.py`.
+
+| Function | In | Out |
+| --- | --- | --- |
+| `parse_preferences` | The text of the field `preferences`, or none | The labels in their order, else `InvalidValueError` |
+| `select` | The configurations, `SelectionConfig`, the value of `model`, the labels | `Selection`, else `InvalidValueError` or `ModelNotFoundError` |
+
+`Selection` has the fields `model_id` (the value of `model`), `engine`, `model` (the model key), `request_class` (`performance`, `normal` or `background`), `workers` (each backend of the request with the configuration ID of its worker, GPU first) and `max_chunk_s`.
+
+**Request list.** `RequestList` of `main/requests.py` holds the requests in the order of acceptance. `add` raises `RequestListFullError` over REQUEST_LIMIT (8) or NON_PERFORMANCE_REQUEST_LIMIT (4). A request leaves the list when it is done, fails or is cancelled.
+
+**Chunk scheduler.** `ChunkScheduler` of `main/scheduler.py` applies the rules of section 6.1.3.
+
+| Function | In | Out |
+| --- | --- | --- |
+| `next_request` | A backend | The request that gets the next chunk on the free slot, or none |
+| `start`, `end` | A backend, a request | — Notes the start and the end of a chunk on the slot |
+| `request_ended` | A request | — Releases the slots that it keeps, and starts the grace time for a performance request with no running chunk |
+| `grace_remaining` | — | The seconds to the end of the grace time, or 0 |
+
+The transcription asks the scheduler after each change: a request is ready, a chunk ends, a request ends, the grace time ends. A chunk end changes all states first, then the transcription asks the scheduler. The grace time uses a `Clock` of `main/clock.py`. The service uses the clock of the event loop. The tests use a fake clock.
+
+**Chunks.** The transcription reads the audio of a chunk and calls `run` of the worker pool with the worker of the slot, the request language and the prompt. Each chunk detects its own language if the request has no language.
+
+- A chunk result of an ended request is ignored. The chunk keeps its slot until it ends.
+- After the last chunk result, the merger gives the transcript. With a prompt and a configuration with no `prompt` capability, the transcript gets the warning `prompt_ignored`.
+- `ChunkFailedError` fails the request with `RequestChunkFailedError`. With the reason `load_failed`, each ready request that can use only that worker fails too, with zero runs.
 
 ## 7. Key flows
 
@@ -734,6 +824,8 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 - Not verified: `WhisperPipeline` with `word_timestamps` and `CACHE_DIR` in one construction on the target host. The test with the mark `target` checks it.
 - Not verified: the `tmpfs` at `HOME/.cache` with the bind mount of the cache folder below it.
 - A load has no time limit. A worker that does not end its load stops the start of the service.
+- Open: section 6.1.1 gives no answer for an error of a request that is not in its table, e.g. a stopped worker pool.
+- A cancellation of the event loop during a split does not close the decoded audio of that request.
 
 ## 12. Default values
 

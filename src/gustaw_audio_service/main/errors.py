@@ -1,0 +1,86 @@
+"""The errors of a request that the api answers with the error form (DESIGN, section 6.1.1, "Errors").
+
+Each ServiceError has the HTTP status, the `type` and the `code` of the table in DESIGN. The api
+maps each one 1:1 to its answer. Other errors of a request are not ServiceError. Their answer is
+an open issue (DESIGN, section 11).
+"""
+from __future__ import annotations
+
+from gustaw_audio_service.shared import ChunkFailedError
+
+INVALID_REQUEST: str = "invalid_request_error"
+RATE_LIMIT: str = "rate_limit_error"
+SERVER_ERROR: str = "server_error"
+
+
+class ServiceError(Exception):
+    """An error with an answer of section 6.1.1. param is the name of the form field, or None."""
+
+    status: int = 500
+    error_type: str = SERVER_ERROR
+    code: str = "server_error"
+
+    def __init__(self, message: str, param: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.param = param
+
+
+class InvalidValueError(ServiceError):
+    """A missing or bad field: 400 invalid_value."""
+
+    status = 400
+    error_type = INVALID_REQUEST
+    code = "invalid_value"
+
+
+class ModelNotFoundError(ServiceError):
+    """A model that is not auto and not an allowed configuration: 404 model_not_found."""
+
+    status = 404
+    error_type = INVALID_REQUEST
+    code = "model_not_found"
+
+    def __init__(self, model: str) -> None:
+        super().__init__(f"the model {model!r} does not exist", "model")
+        self.model = model
+
+
+class RequestListFullError(ServiceError):
+    """The request list is full: 429 request_list_full with the header Retry-After."""
+
+    status = 429
+    error_type = RATE_LIMIT
+    code = "request_list_full"
+
+    def __init__(self, retry_after_s: int) -> None:
+        super().__init__(f"the request list is full; try again in {retry_after_s} s")
+        self.retry_after_s = retry_after_s
+
+
+class DecodeFailedError(ServiceError):
+    """The decoder cannot read the upload: 400 decode_failed."""
+
+    status = 400
+    error_type = INVALID_REQUEST
+    code = "decode_failed"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"the audio cannot be decoded: {detail}", "file")
+        self.detail = detail
+
+
+class RequestChunkFailedError(ServiceError):
+    """A chunk of the request failed, also after the retry of the worker pool: 500 chunk_failed."""
+
+    status = 500
+    error_type = SERVER_ERROR
+    code = "chunk_failed"
+
+    def __init__(self, cause: ChunkFailedError) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+class RequestCancelledError(Exception):
+    """The request was cancelled. It has no answer: the client closed the connection or deleted the job."""

@@ -89,3 +89,13 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261130-20 Opus-5.5 bb90205c81e7 VAD_DEVICE is CPU: the Silero VAD v6.2 model compiles only on the CPU plugin; the GPU and NPU plugins reject it
 - 20261130-21 Opus-5.5 bb90205c81e7 The service blocks the import of openvino.tools.ovc before it imports openvino or openvino_genai: the import of openvino otherwise sends telemetry from a forked child process
 - 20261130-22 Opus-5.5 bb90205c81e7 A WAV with no samples in its data chunk goes to ffmpeg, not to the fast path
+- 20261130-23 Opus-5.5 0f1850df65ad The transcription service owns each request from its acceptance to its result; submit selects, adds the request to the request list and returns a handle before the decode; the api awaits or polls the handle and calls cancel
+- 20261130-24 Opus-5.5 0f1850df65ad With model auto and neither quality nor performance, the selection uses the fast model; with more than one model of the selected quality, the first one of the configuration file applies
+- 20261130-25 Opus-5.5 0f1850df65ad A request whose configuration has no worker on the backend of its class uses the backends of its configuration; its maximum chunk length is the smallest of these configurations
+- 20261130-26 Opus-5.5 0f1850df65ad The preference labels are separated by commas and the white space around them has no effect; an empty or unknown label and an empty model give 400 invalid_value
+- 20261130-27 Opus-5.5 0f1850df65ad A request that started keeps its slot against its own class and the later classes; a request of an earlier rule takes the slot after the running chunk, and a normal request on the NPU comes before a background request
+- 20261130-28 Opus-5.5 0f1850df65ad The GPU takes no chunk of another class while a chunk of a performance request runs, also after that request ended
+- 20261130-29 Opus-5.5 0f1850df65ad After a chunk failure with the reason load_failed, each ready request that can use only that worker fails; a request that decodes and a request with another worker continue
+- 20261130-30 Opus-5.5 0f1850df65ad A request is queued until its first chunk starts; a cancelled request keeps its state
+- 20261130-31 Opus-5.5 0f1850df65ad A prompt for a configuration with no prompt capability gives the result warning prompt_ignored
+- 20261130-32 Opus-5.5 0f1850df65ad A field preferences with no text or only white space has no labels

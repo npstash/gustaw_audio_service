@@ -2,7 +2,7 @@
 
 The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
-Status: the project files, the image, the model download, the worker process, the worker pool, the engine provider `whisper`, and the decode, the split and the merge. The service does not run yet: `serve` downloads the models, then stops with an error.
+Status: the project files, the image, the model download, the worker process, the worker pool, the engine provider `whisper`, the decode, the split and the merge, the selection, the request list and the chunk scheduler. The service does not run yet: `serve` downloads the models, then stops with an error.
 
 ## Commands
 
@@ -95,6 +95,13 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/main/openvino_vad.py` | The voice activity detector Silero VAD with OpenVINO. |
 | `src/gustaw_audio_service/main/splitter.py` | The splitter: the cuts of the audio into chunks. |
 | `src/gustaw_audio_service/main/merger.py` | The merger: the transcript from the chunk results. |
+| `src/gustaw_audio_service/main/errors.py` | The errors of a request with the HTTP status and the error code of the api. |
+| `src/gustaw_audio_service/main/selection.py` | The selection: the configuration, the backends and the class of a request. |
+| `src/gustaw_audio_service/main/requests.py` | The request list: the accepted requests, their state and the limits. |
+| `src/gustaw_audio_service/main/scheduler.py` | The chunk scheduler: the slots, the grace time and the rules. |
+| `src/gustaw_audio_service/main/clock.py` | The clock of the grace time. |
+| `src/gustaw_audio_service/main/transcription.py` | The interface of the transcription of a request: submit, the request handle. |
+| `src/gustaw_audio_service/main/service.py` | The transcription of a request from its acceptance to its result. |
 | `src/gustaw_audio_service/worker/` | The worker process. |
 | `src/gustaw_audio_service/worker/engine.py` | The interface of an engine provider. |
 | `src/gustaw_audio_service/worker/registry.py` | The engine providers by engine name. |
@@ -104,6 +111,8 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `tests/fake_engine.py` | The fake engine provider of the tests. |
 | `tests/fake_ffmpeg.py` | The fake ffmpeg command of the tests. |
 | `tests/fake_vad.py` | The fake voice activity detector of the tests. |
+| `tests/fake_worker_pool.py` | The verified fake of the worker pool. `tests/test_worker_pool_contract.py` verifies it. |
+| `tests/fake_pipeline.py` | The fake decoder, splitter and clock of the tests of the service. |
 | `Dockerfile` | The image. |
 | `compose.yaml` | The container. |
 | `prepare.sh`, `update.sh` | The deployment on a host. |
