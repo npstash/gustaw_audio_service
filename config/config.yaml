@@ -29,13 +29,13 @@ models:
   whisper-large-v3:
     repo: OpenVINO/whisper-large-v3-fp16-ov
     revision: 220761e60602a5ca694c409d5f424563b75d6820
-  # The voice activity detector: Silero VAD v5 in the ONNX format.
-  # The file is the same as silero_vad.onnx of the release v5.1.2 of snakers4/silero-vad.
+  # The voice activity detector: Silero VAD v6.2 in the if-less ONNX format (opset 18). The key is fixed.
+  # The file is the same as silero_vad_op18_ifless.onnx of the release v6.2.3 of snakers4/silero-vad.
   silero-vad:
-    repo: deepghs/silero-vad-onnx
-    revision: 193243f7d961b15e6de789d3f90cb0ee867e7b62
+    repo: istupakov/silero-vad-onnx
+    revision: b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6
     files:
-      - silero_vad.onnx
+      - silero_vad_op18_ifless.onnx
 
 workers:
   chunk_timeout_s: 300     # CHUNK_TIMEOUT

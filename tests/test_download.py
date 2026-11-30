@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from gustaw_audio_service import cli
-from gustaw_audio_service.config import DEFAULT_CONFIG_PATH, ModelSource, load_config
+from gustaw_audio_service.config import CONFIG_FILE, CONFIG_FOLDER, DEFAULT_CONFIG_PATH, ModelSource, load_config
 from gustaw_audio_service.download import (
     DEFAULT_MODELS_DIR,
     MODELS_DIR_ENV,
@@ -17,6 +17,12 @@ from gustaw_audio_service.download import (
 
 REVISION_A = "a" * 40
 REVISION_B = "b" * 40
+
+
+@pytest.fixture(autouse=True)
+def _empty_config_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the configuration folder of the user to a folder without config.yaml: the CLI then uses the default file."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config-home"))
 
 
 class FakeSnapshot:
@@ -123,3 +129,26 @@ def test_cli_serve_downloads_then_reports_not_implemented(
     assert cli.main(["--config", str(DEFAULT_CONFIG_PATH), "serve"], snapshot) == cli.EXIT_FAILURE
     assert snapshot.calls
     assert "not implemented" in capsys.readouterr().err
+
+
+def test_cli_uses_the_config_file_of_the_config_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    models = tmp_path / "models"
+    monkeypatch.setenv(MODELS_DIR_ENV, str(models))
+    user = tmp_path / "config-home" / CONFIG_FOLDER / CONFIG_FILE
+    user.parent.mkdir(parents=True)
+    text = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
+    turbo = load_config().models["whisper-large-v3-turbo"]
+    assert text.count(f"revision: {turbo.revision}") == 1
+    user.write_text(text.replace(f"revision: {turbo.revision}", f"revision: {REVISION_A}"), encoding="utf-8")
+    snapshot = FakeSnapshot()
+    assert cli.main(["download"], snapshot) == 0
+    assert (turbo.repo, REVISION_A) in [(call[0], call[1]) for call in snapshot.calls]
+    assert f"configuration: {user}" in capsys.readouterr().err
+    # --config replaces the file of the configuration folder.
+    explicit = FakeSnapshot()
+    models_explicit = tmp_path / "models-explicit"
+    monkeypatch.setenv(MODELS_DIR_ENV, str(models_explicit))
+    assert cli.main(["--config", str(DEFAULT_CONFIG_PATH), "download"], explicit) == 0
+    assert REVISION_A not in [call[1] for call in explicit.calls]

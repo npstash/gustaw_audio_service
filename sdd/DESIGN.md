@@ -13,7 +13,7 @@ The audio service changes speech to text for several clients. A client sends aud
 - Functional requirements: none. This project has no SRS.
 - Quality attributes: none defined. This project has no QAS.
 - Constraints:
-  - Target machine: nuc15, with one Intel GPU and one Intel NPU. No engine runs on the CPU.
+  - Target host: one Intel GPU and one Intel NPU. No engine runs on the CPU.
   - The GPU runs one chunk at a time. The NPU runs one chunk at a time.
   - Whisper runs only on the GPU. Parakeet runs on the GPU and on the NPU.
   - The service listens on `127.0.0.1` only, with no TLS and no authentication.
@@ -59,8 +59,8 @@ flowchart TD
 - **Main process:** the API, the decode, the split into chunks, the request list, the chunk scheduler, the merge of the chunk results, the speaker step.
 - **Worker:** one process for each configuration. It holds one loaded model and transcribes one chunk at a time.
 - **ffmpeg:** changes an upload to 16 kHz mono PCM.
-- **Models folder:** the downloaded models and the compile caches of OpenVINO. It is a Docker volume.
-- **Temporary audio files:** the decoded audio of each request, inside the container.
+- **Models folder:** the downloaded models and the compile caches of OpenVINO. It is in the cache folder, a host folder (section 9.1).
+- **Temporary audio files:** the decoded audio of each request, in a `tmpfs` of the container.
 
 Each configuration has its own process.
 
@@ -288,7 +288,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 **Split.** The maximum chunk length is `max_chunk_s` of the configuration.
 
 - Audio that is not longer than the maximum is one chunk. The splitter runs no voice activity detector on it.
-- The voice activity detector is Silero VAD v5 in the ONNX format. OpenVINO runs it in the main process on the device VAD_DEVICE (`CPU`).
+- The voice activity detector is Silero VAD v6.2 in the if-less ONNX format (opset 18). OpenVINO runs it in the main process on the device VAD_DEVICE (`CPU`).
 - A silence is a pause of MIN_SILENCE (0.3 s) or longer.
 - The window of a cut starts at the middle of the maximum chunk length and ends at the maximum. The splitter selects the last silence in the window. It cuts at the middle of that silence.
 - If there is no silence in the window, the splitter cuts at the maximum length. The next chunk then starts OVERLAP (4 s) before the cut.
@@ -324,9 +324,16 @@ If Persona DB is not reachable, the service returns the transcript. The speakers
 
 | Operation | Description |
 | --- | --- |
-| `run.sh download` | Downloads the models into the models folder. |
+| `python -m gustaw_audio_service [--config FILE] download` | Downloads each model of the configuration that is not in the models folder (section 9.1). |
+| `python -m gustaw_audio_service [--config FILE] serve` | Downloads the models, then starts the service. The image runs `serve`. |
+| `run.sh download [--config FILE]` | In the venv of the project: `download`. It gives its options to the command before the sub-command. |
 | `run.sh test` | Installs the test dependencies in a venv and runs the tests. |
-| `update.sh` | Host: pulls the repository, builds the image and runs `docker compose up -d`. |
+| `prepare.sh [--dry-run] [--override FILE]` | Host: makes the host folders, copies `compose.yaml` into the deploy folder and writes `.env` beside it (section 9.1). |
+| `update.sh [--dry-run] [--no-up] [--pull] [--purge] [--override FILE]` | Host: pulls the branch, builds the image, runs `prepare.sh` and `docker compose up -d` (section 9.1). |
+
+- `--config` selects the configuration file (section 8.2).
+- `download` writes the name of the configuration file and of the models folder to the error output. Then it writes one line for each model: `<name>: downloaded` or `<name>: present`.
+- A configuration that is not valid or a failed download stops the command with exit code 1. The error output then has a line that starts with `error:`.
 
 ### 6.2 Component interfaces
 
@@ -424,13 +431,22 @@ sequenceDiagram
 
 ### 8.2 Configuration
 
-`config/config.yaml` holds the default values. It holds no secrets. The service needs no vault.
+`config/config.yaml` of the project holds the default values. It holds no secrets. The service needs no vault.
+
+The service uses the first file of this list. The selected file replaces the default file: the service does not merge the files.
+
+1. The file of the option `--config`.
+2. `gustaw_audio_service/config.yaml` in the configuration folder of the user, if it exists. The configuration folder is `XDG_CONFIG_HOME`, else `HOME/.config`. The service ignores a value that is not an absolute path.
+3. `config/config.yaml` of the project.
+
+A key that is not known, a missing key or a value of the wrong type stops the service.
 
 | Key | Content |
 | --- | --- |
 | `server.host`, `server.port` | SERVICE_HOST, SERVICE_PORT |
 | `configurations.<id>` | `engine`, `model`, `backend` (optional), `quality`, `max_chunk_s` |
-| `models.<name>` | The Hugging Face repository and the revision of each model, also of the voice activity detector. A revision is a commit ID. |
+| `models.<name>` | `repo`: the Hugging Face repository. `revision`: a full commit ID of 40 hex digits. `files` (optional): the list of files to download; without it, the download gets the full repository. |
+| `models.silero-vad` | The model of the voice activity detector. The key is fixed and required. |
 | `workers.chunk_timeout_s` | CHUNK_TIMEOUT |
 | `selection.default_engine`, `selection.default_preferences` | DEFAULT_ENGINE, DEFAULT_PREFERENCES |
 | `requests.limit`, `requests.non_performance_limit`, `requests.retry_after_s` | REQUEST_LIMIT, NON_PERFORMANCE_REQUEST_LIMIT, RETRY_AFTER |
@@ -446,36 +462,62 @@ sequenceDiagram
 
 ### 9.1 Container
 
-- One Docker container on nuc15, with the host network.
-- The base image is `ubuntu:26.04`. Python 3.14 and the GPU compute runtime come from the distribution.
-- The image holds the user-space NPU driver from a pinned release of `intel/linux-npu-driver`.
+- One Docker container `gustaw_audio_service` on the target host, with the host network. The service listens on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445).
+- The base image is `ubuntu:26.04`, pinned with its digest. A snapshot of the Ubuntu archive pins the apt packages. Python 3.14, ffmpeg and the GPU compute runtime come from the distribution.
+- The Level Zero loader is `libze1` of the distribution.
+- The image holds the user-space NPU driver from a pinned release of `intel/linux-npu-driver`. The build checks the SHA-256 of the archive.
+- The code is in `/opt/gustaw_audio_service` of the image. The Python packages are in a venv in `/opt/venv`, with the pins of `requirements.txt`.
 - Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
-- The container runs as the user of the clone on the host. It also gets the groups `render` and `video` of the host.
-- The models folder is the Docker volume `gustaw_audio_service_models` at `/models`.
-- The temporary audio files are in a `tmpfs` at `/tmp/audio`.
+- The process runs as `HOST_UID:HOST_GID` of `.env`. `prepare.sh` writes these values: the service user of the host, if the host sets one, else the user that runs `prepare.sh`. The process also gets the group `render` of the host (`RENDER_GID`). It never runs as root.
+- The rootfs is read-only. The container has `no-new-privileges`. Python writes no bytecode.
+- `HOME` is a `tmpfs` at `/home/gustaw_audio_service`. `/tmp` is a `tmpfs`. The temporary audio files are in a `tmpfs` at `/tmp/audio`.
 - The image holds only committed code. A restart of the container does not update the code.
-- `compose.yaml` of this project defines the container, with the restart policy `unless-stopped`.
+- `compose.yaml` of this project defines the container, with the restart policy `unless-stopped`. The deployment project of the host can add a `compose.override.yaml`.
 - The service downloads its models at the start, if they are not in the models folder. `run.sh download` does the same download. A failed download stops the service with an exit code that is not zero.
+
+**Host folders.** The process user owns them. `prepare.sh` makes them. It changes no folder that exists.
+
+| Host folder | Container folder | Content |
+| --- | --- | --- |
+| `${HOST_CONFIG_HOME}/gustaw_audio_service` (read-only) | `/home/gustaw_audio_service/.config/gustaw_audio_service` | The configuration folder: the optional `config.yaml` (section 8.2) |
+| `${HOST_CACHE_HOME}/gustaw_audio_service` | `/home/gustaw_audio_service/.cache/gustaw_audio_service` | The cache folder: the models folder, the files of the Hugging Face client and the compile caches of OpenVINO |
+
+The cache folder holds no data for a backup. The service downloads the models again into an empty cache folder.
+
+**Models folder.** The environment variable `GUSTAW_AUDIO_SERVICE_MODELS_DIR` sets the models folder.
+
+- In the image, it is `models/` of the cache folder. `HF_HOME` is `huggingface/` of the cache folder.
+- On a development host, the default is `.local_assets/models/` of the project.
+- Each model goes into a folder with the name of its key in `models`.
+- After a complete download, the file `.revision` in the folder of the model holds the revision. The download skips a model with the same revision in this file. A new download first removes the file.
+
+**Prepare.** `prepare.sh` runs as the user that deploys, not as root. This user must be in the group `docker`.
+
+1. It reads `SERVICE_USER` of `config/service.env` beside the `--override` file. With a service user, the process user and the host folders are the ones of the service user. `sudo -u` makes its folders.
+2. It finds the GID of the group `render`.
+3. It makes the configuration folder and the cache folder.
+4. It copies `compose.yaml` and the `--override` file into the deploy folder `${HOST_HOME}/containers/gustaw_audio_service/`. `HOST_HOME` is the home of the user that deploys. It writes `.env` with `HOST_UID`, `HOST_GID`, `HOST_CONFIG_HOME`, `HOST_CACHE_HOME` and `RENDER_GID`.
 
 **Update.** `update.sh` on the host does these steps. With `--dry-run`, it only shows the steps.
 
 1. It checks the clone: a branch and no local changes.
 2. It pulls the branch with `git pull --ff-only`.
 3. It writes `git archive` of the current commit into `.local_assets/build/`. This is the build context.
-4. It finds the user ID and the group ID of the clone, and the group IDs of `render` and `video`.
-5. It runs `docker compose build` and `docker compose up -d`.
+4. It builds the image with the tags `gustaw_audio_service:<commit>` and `gustaw_audio_service:latest`. With `--purge`, it then removes the images of earlier commits.
+5. It runs `prepare.sh` with its options.
+6. It runs `docker compose up -d` in the deploy folder. `--no-up` skips this step.
 
 | Dependency | Container | Use |
 | --- | --- | --- |
 | Python 3.14, aiohttp | Main process | HTTP server |
 | OpenVINO, OpenVINO GenAI | Workers | Inference on the GPU and the NPU |
 | ffmpeg | Main process | Decode |
-| Silero VAD v5 (ONNX), OpenVINO | Main process | Split at a silence |
+| Silero VAD v6.2 (if-less ONNX), OpenVINO | Main process | Split at a silence |
 | Intel NPU driver (user space) | Workers | NPU |
 
 ### 9.2 Memory
 
-Measured on nuc15 with the default set, one process for each configuration, idle after the load:
+Measured on the target host (section 2) with the default set, one process for each configuration, idle after the load:
 
 | Part | Memory |
 | --- | --- |
@@ -493,12 +535,13 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 ## 11. Open issues
 
 - **MISSING:** the real speaker provider, and how the scheduler plans its work on the GPU or the NPU.
-- Not measured: Silero VAD on the CPU, the GPU and the NPU of nuc15. The measurement decides VAD_DEVICE. A GPU or NPU device runs outside the slots of the scheduler.
+- Not measured: Silero VAD on the CPU, the GPU and the NPU of the target host. The measurement decides VAD_DEVICE. A GPU or NPU device runs outside the slots of the scheduler.
 - Whisper large-v3 returned Croatian and wrong text for one 5.6 s Polish clip. Whisper turbo was correct.
 - Not measured: the error rate of Parakeet for Polish on a large set.
 - Not measured: Whisper and Parakeet with noise or silence.
 - Not measured: the merge after a cut with an overlap.
 - Not measured: the power use of the NPU against the GPU.
+- Not verified: the NPU driver with the Level Zero loader `libze1` of the distribution. Check it at step 7a, with the first model on the NPU.
 
 ## 12. Default values
 

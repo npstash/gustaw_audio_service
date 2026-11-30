@@ -1,6 +1,6 @@
 # Audio service
 
-The audio service changes speech to text on the Intel GPU and the Intel NPU of nuc15. The design is in [DESIGN.md](sdd/DESIGN.md).
+The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
 Status: the project files, the image and the model download. The service does not run yet: `serve` downloads the models, then stops with an error.
 
@@ -9,44 +9,80 @@ Status: the project files, the image and the model download. The service does no
 | Command | Description |
 | --- | --- |
 | `./run.sh test [pytest args]` | Make the venv in `.venv/`, install the dev requirements and run the tests. |
-| `./run.sh download` | Make the venv and download the models into the models folder. |
-| `python -m gustaw_audio_service download` | Download the models into the models folder. |
-| `python -m gustaw_audio_service serve` | Download the models, then start the service. |
+| `./run.sh download [--config FILE]` | Make the venv and download the models into the models folder. |
+| `python -m gustaw_audio_service [--config FILE] download` | Download the models into the models folder. |
+| `python -m gustaw_audio_service [--config FILE] serve` | Download the models, then start the service. |
+| `./update.sh [--dry-run] [--no-up] [--pull] [--purge] [--override FILE]` | Host: pull the branch, build the image, run `prepare.sh`, start the container. |
+| `./prepare.sh [--dry-run] [--override FILE]` | Host: make the host folders, copy `compose.yaml` into the deploy folder, write `.env`. |
 
-Both sub-commands accept `--config <file>` before the sub-command. The default is `config/config.yaml`.
-
-## Models folder
-
-The environment variable `GUSTAW_AUDIO_SERVICE_MODELS_DIR` sets the models folder.
-
-- On the host, the default is `.local_assets/models/` of the project.
-- In the image, the value is `/models`, the Docker volume `gustaw_audio_service_models`.
-
-Each model goes into a folder with the name of its key in `models`. After a complete download, the file `.revision` in that folder holds the commit ID. The download skips a model with the same commit ID in this file. If a download fails, the command stops with exit code 1.
-
-If `HF_HOME` is not set, `run.sh download` sets it to `.local_assets/huggingface/`. In the image, `HF_HOME` is `/models/.huggingface`.
+`--config` comes before the sub-command.
 
 ## Configuration
 
 `config/config.yaml` holds the default values and the models. Each model has a Hugging Face repository and a full commit ID. The keys are in [DESIGN.md](sdd/DESIGN.md), section 8.2.
 
+The service uses the first file of this list:
+
+1. The file of `--config`.
+2. `gustaw_audio_service/config.yaml` in the configuration folder of the user: `$XDG_CONFIG_HOME`, else `$HOME/.config`. The service ignores a value that is not an absolute path.
+3. `config/config.yaml` of the project.
+
+The selected file replaces the default file. It must hold all keys. Start from a copy of `config/config.yaml`.
+
+## Models folder
+
+The environment variable `GUSTAW_AUDIO_SERVICE_MODELS_DIR` sets the models folder.
+
+- On a development host, the default is `.local_assets/models/` of the project.
+- In the image, the value is `/home/gustaw_audio_service/.cache/gustaw_audio_service/models`, in the cache folder.
+
+Each model goes into a folder with the name of its key in `models`. After a complete download, the file `.revision` in that folder holds the commit ID. The download skips a model with the same commit ID in this file. If a download fails, the command stops with exit code 1.
+
+If `HF_HOME` is not set, `run.sh download` sets it to `.local_assets/huggingface/`. In the image, `HF_HOME` is `/home/gustaw_audio_service/.cache/gustaw_audio_service/huggingface`.
+
 ## Image
 
-The build context is `.local_assets/build/`, in the layout of the workspace. The base image is `ubuntu:26.04`. The image holds:
+`update.sh` fills the build context `.local_assets/build/` with `git archive` of the current commit. It tags the image `gustaw_audio_service:<commit>` and `gustaw_audio_service:latest`. The code is in `/opt/gustaw_audio_service`. The base image is `ubuntu:26.04`, pinned with its digest. `APT_SNAPSHOT` pins the apt packages. The image holds:
 
-- Python 3.14, ffmpeg and the GPU compute runtime of the distribution.
-- The user-space NPU driver of a pinned release of [intel/linux-npu-driver](https://github.com/intel/linux-npu-driver).
+- Python 3.14, ffmpeg and the GPU compute runtime of the distribution, with the Level Zero loader `libze1`.
+- The user-space NPU driver of a pinned release of [intel/linux-npu-driver](https://github.com/intel/linux-npu-driver), with a SHA-256 check.
 - A venv in `/opt/venv` with the pinned packages of `requirements.txt`.
+
+## Container
+
+`compose.yaml` defines the container `gustaw_audio_service`. `prepare.sh` writes the variables into `.env` of the deploy folder `${HOST_HOME}/containers/gustaw_audio_service/`, in the home of the user that deploys.
+
+| Variable | Value |
+| --- | --- |
+| `HOST_UID`, `HOST_GID` | The process user: the service user (`SERVICE_USER` of `config/service.env` beside the `--override` file), else the user of `prepare.sh` |
+| `HOST_CONFIG_HOME` | The configuration folder of the process user: `$XDG_CONFIG_HOME`, else `$HOME/.config` |
+| `HOST_CACHE_HOME` | The cache folder of the process user: `$XDG_CACHE_HOME`, else `$HOME/.cache` |
+| `RENDER_GID` | The ID of the group `render` of the host. It owns the devices of the GPU and the NPU |
+
+| Host folder | Container folder | Content |
+| --- | --- | --- |
+| tmpfs, owner `HOST_UID` | `/home/gustaw_audio_service` | `HOME` |
+| tmpfs, owner `HOST_UID` | `/tmp` | Temporary files of the libraries |
+| tmpfs, owner `HOST_UID` | `/tmp/audio` | The decoded audio of each request |
+| `${HOST_CONFIG_HOME}/gustaw_audio_service` (read-only) | `/home/gustaw_audio_service/.config/gustaw_audio_service` | The optional `config.yaml` |
+| `${HOST_CACHE_HOME}/gustaw_audio_service` | `/home/gustaw_audio_service/.cache/gustaw_audio_service` | The models, the files of the Hugging Face client, the compile caches of OpenVINO |
+
+- Network: the host network. The service listens on `127.0.0.1:38445`.
+- Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
+- The rootfs is read-only. The container has `no-new-privileges`.
+- The service needs no secret and no vault.
 
 ## Files
 
 | File | Contents |
 | --- | --- |
 | `src/gustaw_audio_service/cli.py` | The command line. |
-| `src/gustaw_audio_service/config.py` | The load and the validation of the configuration file. |
+| `src/gustaw_audio_service/config.py` | The selection, the load and the validation of the configuration file. |
 | `src/gustaw_audio_service/download.py` | The model download. |
 | `src/gustaw_audio_service/main/` | The main process. |
 | `src/gustaw_audio_service/worker/` | The worker process. |
 | `Dockerfile` | The image. |
+| `compose.yaml` | The container. |
+| `prepare.sh`, `update.sh` | The deployment on a host. |
 
 Decisions: [ADL.md](sdd/ADL.md). Test plan: [STP.md](sdd/STP.md).

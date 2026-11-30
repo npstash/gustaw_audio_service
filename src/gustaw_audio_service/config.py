@@ -1,10 +1,13 @@
-"""The configuration of the service: load config/config.yaml and validate it.
+"""The configuration of the service: select the configuration file, load it and validate it.
 
-Each section of the file is a frozen dataclass. A value that is missing, has the wrong type or
-is not allowed raises ConfigError. A key that is not known also raises ConfigError.
+The file is the first of these: the --config option, config.yaml in the configuration folder of
+the user, config/config.yaml of the project. Each section of the file is a frozen dataclass.
+A value that is missing, has the wrong type or is not allowed raises ConfigError. A key that is
+not known also raises ConfigError.
 """
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -15,6 +18,9 @@ from ruamel.yaml.error import YAMLError
 
 PROJECT_DIR: Path = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH: Path = PROJECT_DIR / "config" / "config.yaml"
+# The configuration folder of the service below the configuration folder of the user, and the file in it.
+CONFIG_FOLDER: str = "gustaw_audio_service"
+CONFIG_FILE: str = "config.yaml"
 
 ENGINES: frozenset[str] = frozenset({"whisper", "parakeet"})
 BACKENDS: frozenset[str] = frozenset({"GPU", "NPU"})
@@ -367,3 +373,32 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
     except YAMLError as error:
         raise ConfigError(f"{path}: not valid YAML: {error}") from error
     return parse_config(data)
+
+
+def user_config_path(environ: Mapping[str, str] = os.environ) -> Path | None:
+    """Return the path of config.yaml in the configuration folder of the user.
+
+    The configuration folder is XDG_CONFIG_HOME, else HOME/.config. Each one must be an absolute
+    path. Return None if no absolute path is set.
+    """
+    base = environ.get("XDG_CONFIG_HOME", "")
+    if base and Path(base).is_absolute():
+        return Path(base) / CONFIG_FOLDER / CONFIG_FILE
+    home = environ.get("HOME", "")
+    if home and Path(home).is_absolute():
+        return Path(home) / ".config" / CONFIG_FOLDER / CONFIG_FILE
+    return None
+
+
+def select_config_path(explicit: Path | None, environ: Mapping[str, str] = os.environ) -> Path:
+    """Return the configuration file of the service.
+
+    The explicit path wins. Else the file of user_config_path, if it exists. Else DEFAULT_CONFIG_PATH.
+    The selected file replaces the default file: the service does not merge the two files.
+    """
+    if explicit is not None:
+        return explicit
+    user = user_config_path(environ)
+    if user is not None and user.is_file():
+        return user
+    return DEFAULT_CONFIG_PATH

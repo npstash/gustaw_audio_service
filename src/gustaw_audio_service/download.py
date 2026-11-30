@@ -13,7 +13,7 @@ from typing import Protocol
 
 from gustaw_audio_service.config import PROJECT_DIR, ModelSource
 
-# The environment variable that sets the models folder. The image sets it to /models.
+# The environment variable that sets the models folder. The image sets it to models/ of the cache folder.
 MODELS_DIR_ENV: str = "GUSTAW_AUDIO_SERVICE_MODELS_DIR"
 DEFAULT_MODELS_DIR: Path = PROJECT_DIR / ".local_assets" / "models"
 REVISION_FILE: str = ".revision"

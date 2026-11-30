@@ -7,7 +7,18 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
-from gustaw_audio_service.config import DEFAULT_CONFIG_PATH, VAD_MODEL, Config, ConfigError, load_config, parse_config
+from gustaw_audio_service.config import (
+    CONFIG_FILE,
+    CONFIG_FOLDER,
+    DEFAULT_CONFIG_PATH,
+    VAD_MODEL,
+    Config,
+    ConfigError,
+    load_config,
+    parse_config,
+    select_config_path,
+    user_config_path,
+)
 
 Data = dict[str, object]
 
@@ -58,7 +69,8 @@ def test_default_config_has_the_whisper_configurations() -> None:
 def test_default_config_pins_each_model_to_a_commit() -> None:
     config = load_config()
     assert VAD_MODEL in config.models
-    assert config.models[VAD_MODEL].files == ("silero_vad.onnx",)
+    assert config.models[VAD_MODEL].repo == "istupakov/silero-vad-onnx"
+    assert config.models[VAD_MODEL].files == ("silero_vad_op18_ifless.onnx",)
     for model in config.models.values():
         assert len(model.revision) == 40
         int(model.revision, 16)
@@ -140,7 +152,7 @@ def _break_missing_vad(data: Data) -> None:
 
 
 def _break_files_type(data: Data) -> None:
-    _section(data, "models", VAD_MODEL)["files"] = "silero_vad.onnx"
+    _section(data, "models", VAD_MODEL)["files"] = "silero_vad_op18_ifless.onnx"
 
 
 def _break_preference_label(data: Data) -> None:
@@ -217,3 +229,47 @@ def test_bad_yaml_raises_config_error(tmp_path: Path) -> None:
     path.write_text("server: [unclosed\n", encoding="utf-8")
     with pytest.raises(ConfigError, match="YAML"):
         load_config(path)
+
+
+def test_user_config_path_uses_xdg_config_home(tmp_path: Path) -> None:
+    environ = {"XDG_CONFIG_HOME": str(tmp_path / "xdg"), "HOME": str(tmp_path / "home")}
+    assert user_config_path(environ) == tmp_path / "xdg" / CONFIG_FOLDER / CONFIG_FILE
+
+
+def test_user_config_path_falls_back_to_home(tmp_path: Path) -> None:
+    expected = tmp_path / ".config" / CONFIG_FOLDER / CONFIG_FILE
+    assert user_config_path({"HOME": str(tmp_path)}) == expected
+    assert user_config_path({"XDG_CONFIG_HOME": "", "HOME": str(tmp_path)}) == expected
+    assert user_config_path({"XDG_CONFIG_HOME": "relative", "HOME": str(tmp_path)}) == expected
+
+
+def test_user_config_path_without_an_absolute_folder_is_none() -> None:
+    assert user_config_path({}) is None
+    assert user_config_path({"XDG_CONFIG_HOME": "relative", "HOME": "relative"}) is None
+
+
+def _write_user_config(base: Path) -> Path:
+    path = base / CONFIG_FOLDER / CONFIG_FILE
+    path.parent.mkdir(parents=True)
+    path.write_text(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    return path
+
+
+def test_select_config_path_uses_the_user_file_if_it_exists(tmp_path: Path) -> None:
+    environ = {"XDG_CONFIG_HOME": str(tmp_path)}
+    assert select_config_path(None, environ) == DEFAULT_CONFIG_PATH
+    # A folder without config.yaml selects the default file.
+    (tmp_path / CONFIG_FOLDER).mkdir()
+    assert select_config_path(None, environ) == DEFAULT_CONFIG_PATH
+    user = _write_user_config(tmp_path / "with-file")
+    assert select_config_path(None, {"XDG_CONFIG_HOME": str(tmp_path / "with-file")}) == user
+
+
+def test_select_config_path_prefers_the_explicit_file(tmp_path: Path) -> None:
+    _write_user_config(tmp_path)
+    explicit = tmp_path / "other.yaml"
+    assert select_config_path(explicit, {"XDG_CONFIG_HOME": str(tmp_path)}) == explicit
+
+
+def test_select_config_path_without_a_folder_uses_the_default() -> None:
+    assert select_config_path(None, {}) == DEFAULT_CONFIG_PATH

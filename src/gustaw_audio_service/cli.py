@@ -1,7 +1,10 @@
 """The command line of the service.
 
-  python -m gustaw_audio_service download   download the models into the models folder
-  python -m gustaw_audio_service serve      download the models, then start the service
+  python -m gustaw_audio_service [--config FILE] download   download the models into the models folder
+  python -m gustaw_audio_service [--config FILE] serve      download the models, then start the service
+
+Without --config, the service uses config.yaml of its configuration folder, if it exists, else
+config/config.yaml of the project.
 """
 from __future__ import annotations
 
@@ -10,7 +13,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from gustaw_audio_service.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
+from gustaw_audio_service.config import ConfigError, load_config, select_config_path
 from gustaw_audio_service.download import (
     DownloadError,
     SnapshotFunction,
@@ -25,6 +28,7 @@ EXIT_FAILURE: int = 1
 
 def _download(config_path: Path, snapshot: SnapshotFunction) -> int:
     try:
+        print(f"configuration: {config_path}", file=sys.stderr)
         config = load_config(config_path)
         root = models_dir()
         print(f"models folder: {root}", file=sys.stderr)
@@ -42,14 +46,18 @@ def main(argv: Sequence[str] | None = None, snapshot: SnapshotFunction = hugging
     """Run one sub-command. Return the exit code."""
     parser = argparse.ArgumentParser(prog="gustaw_audio_service", description="The audio service.")
     parser.add_argument(
-        "--config", type=Path, default=DEFAULT_CONFIG_PATH, help="the configuration file"
+        "--config",
+        type=Path,
+        default=None,
+        help="the configuration file; default: config.yaml of the configuration folder, else config/config.yaml",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("download", help="download the models into the models folder")
     commands.add_parser("serve", help="download the models, then start the service")
     args = parser.parse_args(argv)
     command: str = args.command
-    config_path: Path = args.config
+    explicit: Path | None = args.config
+    config_path = select_config_path(explicit)
 
     result = _download(config_path, snapshot)
     if result != EXIT_OK or command == "download":

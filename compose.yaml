@@ -1,0 +1,47 @@
+# Docker Compose of the audio service. Portable: this file holds no host value.
+# prepare.sh copies this file into the deploy folder ${HOME}/containers/gustaw_audio_service/ and writes .env beside it.
+# update.sh builds the image gustaw_audio_service:latest. The process runs as HOST_UID:HOST_GID of .env: the service
+# user of the host (SERVICE_USER of config/service.env beside the override file), else the user of prepare.sh.
+# The group RENDER_GID gives access to the GPU and the NPU.
+# The rootfs is read-only. HOME, /tmp and the temporary audio are tmpfs; the folders below HOME are host folders.
+# The service listens on 127.0.0.1 of the host network (config/config.yaml). It needs no secret and no vault.
+name: gustaw_audio_service
+
+services:
+  gustaw_audio_service:
+    image: gustaw_audio_service:latest
+    container_name: gustaw_audio_service
+    restart: unless-stopped
+    init: true
+    network_mode: host
+    user: "${HOST_UID:?run prepare.sh}:${HOST_GID:?run prepare.sh}"
+    group_add:
+      - "${RENDER_GID:?run prepare.sh}"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    devices:
+      - /dev/dri:/dev/dri
+      - /dev/accel/accel0:/dev/accel/accel0
+    environment:
+      HOME: /home/gustaw_audio_service
+    tmpfs:
+      - /home/gustaw_audio_service:uid=${HOST_UID},gid=${HOST_GID},mode=0700
+      - /tmp:uid=${HOST_UID},gid=${HOST_GID},mode=0700
+      # The decoded audio of each request.
+      - /tmp/audio:uid=${HOST_UID},gid=${HOST_GID},mode=0700
+    volumes:
+      # The configuration: the optional config.yaml. Without it, the service uses config/config.yaml of the image.
+      - type: bind
+        source: ${HOST_CONFIG_HOME:?run prepare.sh}/gustaw_audio_service
+        target: /home/gustaw_audio_service/.config/gustaw_audio_service
+        read_only: true
+        bind:
+          create_host_path: false
+      # The cache: the models, the files of the Hugging Face client and the compile caches of OpenVINO.
+      # The service downloads the models again if the folder is empty.
+      - type: bind
+        source: ${HOST_CACHE_HOME:?run prepare.sh}/gustaw_audio_service
+        target: /home/gustaw_audio_service/.cache/gustaw_audio_service
+        bind:
+          create_host_path: false

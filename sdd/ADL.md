@@ -67,3 +67,7 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261118-18 Nestor f14580d6dd95 The image holds only committed code; update.sh builds it from git archive of the current commit
 - 20261129-01 Nestor 0186dadfc5d4 The Python package is gustaw_audio_service, and the environment variable of the models folder is GUSTAW_AUDIO_SERVICE_MODELS_DIR
 - 20261129-02 Opus-5.5 0186dadfc5d4 The Docker volume of the models is gustaw_audio_service_models
+- 20261130-01 Opus-5.5 945c47e29418 The voice activity detector is Silero VAD v6.2 in the if-less ONNX format with OpenVINO in the main process, on a configured device
+- 20261130-02 Opus-5.5 945c47e29418 The container runs as the service user of the host, else as the user that runs prepare.sh, with the group render of the host and never as root
+- 20261130-03 Opus-5.5 945c47e29418 The models, the files of the Hugging Face client and the compile caches of OpenVINO are in the cache folder of the process user, a bind mount; HOME, /tmp and the temporary audio are tmpfs, and the rootfs is read-only
+- 20261130-04 Opus-5.5 945c47e29418 The service uses the file of --config, else config.yaml of its configuration folder if it exists, else config/config.yaml of the image; the selected file replaces the default file
