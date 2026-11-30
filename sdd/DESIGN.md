@@ -65,10 +65,12 @@ flowchart TD
 Each configuration has its own process.
 
 - The main process starts each worker with `multiprocessing` in the `spawn` mode. Each worker has one pipe to the main process.
-- The messages on the pipe are typed objects. A chunk goes on the pipe as float32 PCM.
+- The messages on the pipe are typed objects (section 6.2.4). A chunk goes on the pipe as float32 PCM.
+- The worker pool starts the workers one after the other.
 - The HTTP server opens only after each worker reports that its model is loaded.
 - If a model does not load at the start, the service stops with an exit code that is not zero. Docker then starts it again.
 - If a worker does not load its model at a restart, the chunks that wait for its backend fail. The worker pool starts the worker again at the next chunk for that backend.
+- The worker pool runs a failed chunk again one time (section 6.2.3).
 
 ## 5. Components (C4 level 3)
 
@@ -96,7 +98,7 @@ flowchart TD
 - **splitter:** cuts the audio into chunks (section 6.1.4).
 - **request list:** holds the accepted requests and applies the limits.
 - **chunk scheduler:** decides which request gets its next chunk transcribed, and on which backend (section 6.1.3).
-- **worker pool:** starts the worker processes, sends chunks, gets results, starts a worker again after a crash.
+- **worker pool:** starts the worker processes, sends chunks, gets results, starts a worker again after a failure, runs a failed chunk again one time (section 6.2.3).
 - **merger:** puts the chunk results in order and joins them (section 6.1.4).
 - **speakers:** the speaker provider and the build of the dialogue (section 6.1.5).
 - **persona client:** the calls to Persona DB.
@@ -104,8 +106,16 @@ flowchart TD
 
 ### 5.2 Worker
 
-- **engine provider:** the interface to one speech engine. The configuration gives the provider and the backend of each worker.
+- **worker loop:** loads the model, then transcribes the chunks of the pipe (section 6.2.4).
+- **registry:** the engine providers by the engine name of the configuration.
+- **engine provider:** the interface to one speech engine (section 6.2.2). The configuration gives the provider and the backend of each worker.
   - **whisper:** OpenVINO GenAI `WhisperPipeline`, with word timestamps on. Each call asks for segment times and word times. The vocabulary prompt goes with each call as `hotwords`. A request language goes to the call. Without it, the pipeline detects the language.
+    - The construction sets `word_timestamps` and the OpenVINO property `CACHE_DIR`.
+    - Each call sets `return_timestamps`, `word_timestamps` and the task `transcribe`. A request language goes as the token `<|xx|>`.
+    - The provider removes the white space at the start and the end of each text and word.
+    - It limits each time to the chunk. A segment with an end before its start ends at the end of the chunk.
+    - A result with no segments gives one segment for the full chunk, if its text is not empty.
+    - The language of the chunk result is the detected language, else the request language.
   - **parakeet:** Parakeet TDT 0.6b v3 with OpenVINO. The feature step uses one CPU thread. The provider builds the word times from the token times.
 
 ## 6. Interfaces
@@ -345,12 +355,15 @@ If Persona DB is not reachable, the service returns the transcript. The speakers
 | splitter | Decoded audio in, chunks out (section 6.1.4) | request list |
 | request list | Add a request, the limits, the state of each request | api, chunk scheduler |
 | chunk scheduler | The next chunk and its backend (section 6.1.3) | worker pool |
-| worker pool | Run a chunk on a worker; a result or an error | chunk scheduler |
+| worker pool | Start the workers, run a chunk on a worker, restart a worker, stop (section 6.2.3) | chunk scheduler, api |
+| worker | The messages on the pipe (section 6.2.4) | worker pool |
 | merger | Chunk results in, the result of the request out (section 6.1.4) | request list |
 | speakers | The speakers of a request (section 6.1.5) | api |
 | persona client | The calls to Persona DB (section 6.1.5) | speakers |
 | job store | Store, read and delete a job and its result | api |
 | engine provider | Load a model, transcribe a chunk (section 6.2.2) | worker |
+
+The value types and the errors of sections 6.2.2 and 6.2.3 are in the module `shared.py`. It imports no other module of the service.
 
 #### 6.2.1 Speaker provider
 
@@ -370,8 +383,13 @@ The interface to one speech engine on one backend. The configuration gives the p
 | Function or property | In | Out |
 | --- | --- | --- |
 | capabilities | — | `language_detection`, `prompt`, `word_times` |
-| load | The model folder and the backend | — |
+| load | The model folder, the backend and the folder of the compile cache | — |
 | transcribe | Audio (float32 PCM, 16 kHz, mono), the language or none, the prompt or none | A chunk result |
+
+- The capabilities do not depend on the load.
+- An error of load is a failed load. An error of transcribe is a failed chunk.
+- A provider without the capability `prompt` ignores the prompt.
+- The registry gives the provider of each engine name. A configuration with an engine that has no provider stops the start of the service.
 
 A chunk result has these fields. All times are in seconds from the start of the chunk.
 
@@ -381,6 +399,64 @@ A chunk result has these fields. All times are in seconds from the start of the 
 | `language` | The detected or forced language, or none. |
 | `segments` | A list. Each segment has `start`, `end` and `text`. |
 | `words` | A list, or none. Each word has `start`, `end` and `word`. |
+
+#### 6.2.3 Worker pool
+
+The worker pool has one worker for each configuration with a backend. A configuration with no backend has no worker: the chunk scheduler selects a worker of the same engine and model. The functions are coroutines of the event loop of the main process. They do not block the loop: the calls on the pipes and the processes run in threads.
+
+| Function | In | Out |
+| --- | --- | --- |
+| start | — | — when each worker is ready, else `WorkerLoadError` |
+| capabilities | A configuration ID | The capabilities of section 6.2.2 |
+| run | A configuration ID, audio (float32 PCM, 16 kHz, mono), the language or none, the prompt or none | A chunk result (section 6.2.2), else `ChunkFailedError` |
+| restart | A configuration ID | — when the new worker is ready, else `WorkerLoadError` |
+| stop | — | — |
+
+**Start.** The pool starts the workers one after the other. It waits for the load of each model, with no time limit. If a model does not load, the pool stops each worker and raises `WorkerLoadError`.
+
+**Run.** A worker runs one chunk at a time. The calls for one worker wait in arrival order.
+
+- A chunk fails when the engine provider gives an error, the process ends, or the worker gives no result in CHUNK_TIMEOUT (300 s).
+- After a failure, the pool stops the worker. It starts a new worker and runs the chunk on it again, before each other chunk of that worker.
+- If the chunk fails again, `run` raises `ChunkFailedError` with the reason of the second failure. The next chunk of that worker starts a new worker.
+- If the new worker does not load its model, `run` raises `ChunkFailedError` with the reason `load_failed`. The chunk scheduler then fails each chunk that waits for that worker. The next chunk of that worker starts a new worker.
+- The one retry is in the pool. `ChunkFailedError` fails the request (section 6.1.1, "Failures"). The chunk scheduler does not run the chunk again.
+
+**Stop of a worker.** The pool sends `Shutdown` and waits for WORKER_STOP_GRACE (5 s). Then it sends SIGTERM and waits for WORKER_STOP_GRACE again. Then it sends SIGKILL. After a failure, it starts with SIGTERM.
+
+**Cancellation.** A cancelled call of `run` does not stop its chunk. The worker finishes the chunk, and the pool ignores the result. After a failure of that chunk, the pool does not run it again. A cancelled call of `start` or `restart` does not stop its load. Call `stop` to end it.
+
+**Restart and stop.** `restart` waits for a chunk that runs, then replaces the worker. After a failed load of `restart`, the next chunk of that worker starts a new worker. `stop` kills the process of a worker with a running chunk; that call of `run` raises `WorkerPoolStoppedError`. `stop` also kills the process of a worker that loads its model; that call of `start`, `restart` or `run` raises the same error. A call of `run` that waits for a worker and each later call raise the same error. `stop` returns when each call of the pool has ended.
+
+**Errors.**
+
+| Error | Fields | Cause |
+| --- | --- | --- |
+| `ChunkFailedError` | Configuration ID, reason (`error`, `exit`, `timeout`, `load_failed`), detail, number of runs | The chunk failed two times, or the new worker did not load its model |
+| `WorkerLoadError` | Configuration ID, detail | A model did not load at `start` or `restart` |
+| `WorkerPoolStoppedError` | — | A call of `run` or `restart` during or after `stop` |
+| `UnknownConfigurationError` | Configuration ID | A configuration ID with no worker |
+| `ValueError` | — | Audio that is not one-dimensional float32 with samples |
+
+#### 6.2.4 Worker
+
+The worker process holds one engine provider. The messages on the pipe are dataclasses. The pipe pickles them.
+
+| Message | Direction | Fields |
+| --- | --- | --- |
+| `TranscribeRequest` | main process to worker | Chunk ID, audio (a float32 numpy array), language or none, prompt or none |
+| `Shutdown` | main process to worker | — |
+| `Ready` | worker to main process | — |
+| `LoadFailed` | worker to main process | Error |
+| `ChunkDone` | worker to main process | Chunk ID, chunk result |
+| `ChunkError` | worker to main process | Chunk ID, error |
+
+1. The worker sets the compile caches (section 9.1). It loads the model of its configuration.
+2. After the load, it sends `Ready`. After a failed load, it sends `LoadFailed` and ends with the exit code 1.
+3. For each `TranscribeRequest`, it sends `ChunkDone`, or `ChunkError` after an error of the provider. Then it waits for the next message.
+4. At `Shutdown` or a closed pipe, it ends with the exit code 0. Another object on the pipe ends it with the exit code 2.
+
+The worker ignores SIGINT: the main process stops the workers.
 
 ## 7. Key flows
 
@@ -471,6 +547,8 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 - The process runs as `HOST_UID:HOST_GID` of `.env`. `prepare.sh` writes these values: the service user of the host, if the host sets one, else the user that runs `prepare.sh`. The process also gets the group `render` of the host (`RENDER_GID`). It never runs as root.
 - The rootfs is read-only. The container has `no-new-privileges`. Python writes no bytecode.
 - `HOME` is a `tmpfs` at `/home/gustaw_audio_service`. `/tmp` is a `tmpfs`. The temporary audio files are in a `tmpfs` at `/tmp/audio`.
+- `HOME/.cache` is a `tmpfs` too, with the process user as owner. It holds the caches of the libraries that use only `HOME`, e.g. `ze_intel_npu_cache` of the NPU driver. A restart of the container loses them.
+- Each worker sets the OpenVINO property `CACHE_DIR` to `openvino_cache/` of the cache folder. It sets `NEO_CACHE_DIR`, the compiler cache of the GPU driver, to `neo_compiler_cache/` of the cache folder, if the variable is not set. The cache folder is the parent folder of the models folder.
 - The image holds only committed code. A restart of the container does not update the code.
 - `compose.yaml` of this project defines the container, with the restart policy `unless-stopped`. The deployment project of the host can add a `compose.override.yaml`.
 - The service downloads its models at the start, if they are not in the models folder. `run.sh download` does the same download. A failed download stops the service with an exit code that is not zero.
@@ -542,6 +620,9 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 - Not measured: the merge after a cut with an overlap.
 - Not measured: the power use of the NPU against the GPU.
 - Not verified: the NPU driver with the Level Zero loader `libze1` of the distribution. Check it at step 7a, with the first model on the NPU.
+- Not verified: `WhisperPipeline` with `word_timestamps` and `CACHE_DIR` in one construction on the target host. The test with the mark `target` checks it.
+- Not verified: the `tmpfs` at `HOME/.cache` with the bind mount of the cache folder below it.
+- A load has no time limit. A worker that does not end its load stops the start of the service.
 
 ## 12. Default values
 
@@ -562,6 +643,7 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | VAD_DEVICE | `CPU` | — | `split.vad_device` | OpenVINO device of the voice activity detector |
 | MERGE_MIN_MATCH_WORDS | 2 | words | `merge.min_match_words` | Minimum number of matching words for a join after an overlap |
 | CHUNK_TIMEOUT | 300 | s | `workers.chunk_timeout_s` | Maximum time of a worker for one chunk |
+| WORKER_STOP_GRACE | 5 | s | — | Time for a worker to end after `Shutdown`, and again after SIGTERM |
 | JOB_RESULT_TTL | 3600 | s | `jobs.result_ttl_s` | Time that the result of a job stays |
 | SPEAKER_PROVIDER | `none` | — | `speakers.provider` | Speaker provider |
 | MIN_SAMPLE_SECONDS | 3 | s | `speakers.min_sample_s` | Minimum audio length for a submission to Persona DB |

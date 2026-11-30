@@ -3,7 +3,8 @@
 # update.sh builds the image gustaw_audio_service:latest. The process runs as HOST_UID:HOST_GID of .env: the service
 # user of the host (SERVICE_USER of config/service.env beside the override file), else the user of prepare.sh.
 # The group RENDER_GID gives access to the GPU and the NPU.
-# The rootfs is read-only. HOME, /tmp and the temporary audio are tmpfs; the folders below HOME are host folders.
+# The rootfs is read-only. HOME, HOME/.cache, /tmp and the temporary audio are tmpfs; the folders of the service
+# below HOME are host folders.
 # The service listens on 127.0.0.1 of the host network (config/config.yaml). It needs no secret and no vault.
 name: gustaw_audio_service
 
@@ -27,6 +28,9 @@ services:
       HOME: /home/gustaw_audio_service
     tmpfs:
       - /home/gustaw_audio_service:uid=${HOST_UID},gid=${HOST_GID},mode=0700
+      # The cache folders of the libraries below HOME, e.g. the cache of the NPU driver. They are lost at a restart.
+      # The cache folder of the service below it is a host folder.
+      - /home/gustaw_audio_service/.cache:uid=${HOST_UID},gid=${HOST_GID},mode=0700
       - /tmp:uid=${HOST_UID},gid=${HOST_GID},mode=0700
       # The decoded audio of each request.
       - /tmp/audio:uid=${HOST_UID},gid=${HOST_GID},mode=0700

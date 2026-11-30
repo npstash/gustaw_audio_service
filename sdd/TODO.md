@@ -5,7 +5,7 @@ Open work and open issues. Check an item when its work is committed. The steps a
 ## Step 5: service with Whisper
 
 - [x] 4a. Project files, image with the GPU and NPU drivers, model download (DESIGN, sections 6.1.6, 9.1).
-- [ ] 4b. Worker process and the engine provider `whisper` (DESIGN, sections 4, 5.2).
+- [x] 4b. Worker process and the engine provider `whisper` (DESIGN, sections 4, 5.2).
 - [ ] 4c. Decode, split and merge (DESIGN, section 6.1.4).
 - [ ] 4d. Selection, request list and chunk scheduler (DESIGN, sections 6.1.2, 6.1.3).
 - [ ] 4e. HTTP API: transcriptions, jobs, models (DESIGN, section 6.1.1).

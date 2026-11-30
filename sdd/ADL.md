@@ -71,3 +71,11 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261130-02 Opus-5.5 945c47e29418 The container runs as the service user of the host, else as the user that runs prepare.sh, with the group render of the host and never as root
 - 20261130-03 Opus-5.5 945c47e29418 The models, the files of the Hugging Face client and the compile caches of OpenVINO are in the cache folder of the process user, a bind mount; HOME, /tmp and the temporary audio are tmpfs, and the rootfs is read-only
 - 20261130-04 Opus-5.5 945c47e29418 The service uses the file of --config, else config.yaml of its configuration folder if it exists, else config/config.yaml of the image; the selected file replaces the default file
+- 20261130-05 Opus-5.5 8bf8b391cd29 The worker pool holds the one retry of a failed chunk: it stops the worker, starts a new one and runs the chunk on it before each other chunk of that worker; the chunk scheduler gets only the final failure
+- 20261130-06 Opus-5.5 8bf8b391cd29 After a failed load of the new worker, the chunk fails with the reason load_failed and the chunk scheduler fails each chunk that waits for that worker; the next chunk of that worker starts a new worker
+- 20261130-07 Opus-5.5 8bf8b391cd29 The worker pool starts the workers one after the other and waits for each load with no time limit
+- 20261130-08 Opus-5.5 8bf8b391cd29 A cancelled call of the worker pool lets its chunk finish and does not run it again after a failure
+- 20261130-09 Opus-5.5 8bf8b391cd29 The worker pool stops a worker with Shutdown, then SIGTERM, then SIGKILL, each after WORKER_STOP_GRACE; after a failure it starts with SIGTERM
+- 20261130-10 Opus-5.5 8bf8b391cd29 The OpenVINO compile cache and the compiler cache of the GPU driver are subfolders of the cache folder; HOME/.cache is a tmpfs, and the NPU driver cache in it is lost at a restart
+- 20261130-11 Opus-5.5 8bf8b391cd29 The whisper provider removes the white space around each text, limits the times to the chunk and gives one segment for a result with no segments
+- 20261130-12 Opus-5.5 8bf8b391cd29 A cancelled call of start or restart lets its load finish; stop kills each worker that loads a model or runs a chunk, and each pending call raises WorkerPoolStoppedError

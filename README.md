@@ -2,13 +2,13 @@
 
 The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
-Status: the project files, the image and the model download. The service does not run yet: `serve` downloads the models, then stops with an error.
+Status: the project files, the image, the model download, the worker process, the worker pool and the engine provider `whisper`. The service does not run yet: `serve` downloads the models, then stops with an error.
 
 ## Commands
 
 | Command | Description |
 | --- | --- |
-| `./run.sh test [pytest args]` | Make the venv in `.venv/`, install the dev requirements and run the tests. |
+| `./run.sh test [pytest args]` | Make the venv in `.venv/`, install the dev requirements and run the tests. The tests with the mark `target` do not run. On the target host, `-m target` selects them. |
 | `./run.sh download [--config FILE]` | Make the venv and download the models into the models folder. |
 | `python -m gustaw_audio_service [--config FILE] download` | Download the models into the models folder. |
 | `python -m gustaw_audio_service [--config FILE] serve` | Download the models, then start the service. |
@@ -62,10 +62,11 @@ If `HF_HOME` is not set, `run.sh download` sets it to `.local_assets/huggingface
 | Host folder | Container folder | Content |
 | --- | --- | --- |
 | tmpfs, owner `HOST_UID` | `/home/gustaw_audio_service` | `HOME` |
+| tmpfs, owner `HOST_UID` | `/home/gustaw_audio_service/.cache` | The caches of the libraries, e.g. of the NPU driver. A restart loses them |
 | tmpfs, owner `HOST_UID` | `/tmp` | Temporary files of the libraries |
 | tmpfs, owner `HOST_UID` | `/tmp/audio` | The decoded audio of each request |
 | `${HOST_CONFIG_HOME}/gustaw_audio_service` (read-only) | `/home/gustaw_audio_service/.config/gustaw_audio_service` | The optional `config.yaml` |
-| `${HOST_CACHE_HOME}/gustaw_audio_service` | `/home/gustaw_audio_service/.cache/gustaw_audio_service` | The models, the files of the Hugging Face client, the compile caches of OpenVINO |
+| `${HOST_CACHE_HOME}/gustaw_audio_service` | `/home/gustaw_audio_service/.cache/gustaw_audio_service` | The models, the files of the Hugging Face client, the compile caches of OpenVINO (`openvino_cache/`) and of the GPU driver (`neo_compiler_cache/`) |
 
 - Network: the host network. The service listens on `127.0.0.1:38445`.
 - Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
@@ -79,8 +80,17 @@ If `HF_HOME` is not set, `run.sh download` sets it to `.local_assets/huggingface
 | `src/gustaw_audio_service/cli.py` | The command line. |
 | `src/gustaw_audio_service/config.py` | The selection, the load and the validation of the configuration file. |
 | `src/gustaw_audio_service/download.py` | The model download. |
+| `src/gustaw_audio_service/shared.py` | The value types and the errors of the main process and the worker: audio, chunk result, capabilities, failures. |
 | `src/gustaw_audio_service/main/` | The main process. |
+| `src/gustaw_audio_service/main/worker_pool.py` | The interface of the worker pool. |
+| `src/gustaw_audio_service/main/process_pool.py` | The worker pool with one worker process for each configuration with a backend. |
 | `src/gustaw_audio_service/worker/` | The worker process. |
+| `src/gustaw_audio_service/worker/engine.py` | The interface of an engine provider. |
+| `src/gustaw_audio_service/worker/registry.py` | The engine providers by engine name. |
+| `src/gustaw_audio_service/worker/whisper.py` | The engine provider `whisper`. |
+| `src/gustaw_audio_service/worker/messages.py` | The messages on the pipe. |
+| `src/gustaw_audio_service/worker/process.py` | The worker loop and the compile caches. |
+| `tests/fake_engine.py` | The fake engine provider of the tests. |
 | `Dockerfile` | The image. |
 | `compose.yaml` | The container. |
 | `prepare.sh`, `update.sh` | The deployment on a host. |

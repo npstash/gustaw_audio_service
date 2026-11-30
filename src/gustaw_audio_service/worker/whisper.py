@@ -1,0 +1,156 @@
+"""The engine provider whisper: OpenVINO GenAI WhisperPipeline (DESIGN, section 5.2).
+
+The module imports openvino_genai only in load. The conversion of a result uses the protocols
+below; the types of openvino_genai satisfy them, and mypy checks this in load and transcribe.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Protocol
+
+from gustaw_audio_service.shared import Audio, Capabilities, ChunkResult, Segment, Word, audio_duration
+from gustaw_audio_service.worker.engine import EngineProvider
+
+# The OpenVINO property of the folder of the compile cache.
+CACHE_DIR_PROPERTY: str = "CACHE_DIR"
+
+
+class WhisperChunkLike(Protocol):
+    """A segment of a result: WhisperDecodedResultChunk."""
+
+    @property
+    def start_ts(self) -> float: ...
+
+    @property
+    def end_ts(self) -> float: ...
+
+    @property
+    def text(self) -> str: ...
+
+
+class WhisperWordLike(Protocol):
+    """A word of a result: WhisperWordTiming."""
+
+    @property
+    def start_ts(self) -> float: ...
+
+    @property
+    def end_ts(self) -> float: ...
+
+    @property
+    def word(self) -> str: ...
+
+
+class WhisperResultLike(Protocol):
+    """A result of generate: WhisperDecodedResults."""
+
+    @property
+    def texts(self) -> list[str]: ...
+
+    @property
+    def language(self) -> str: ...
+
+    @property
+    def chunks(self) -> Sequence[WhisperChunkLike] | None: ...
+
+    @property
+    def words(self) -> Sequence[WhisperWordLike] | None: ...
+
+
+class WhisperPipelineLike(Protocol):
+    """The function of WhisperPipeline that the provider uses."""
+
+    def generate(self, raw_speech_input: Sequence[float], **kwargs: str | bool) -> WhisperResultLike: ...
+
+
+def language_token(language: str) -> str:
+    """Return the language token of Whisper for an ISO 639-1 code, e.g. <|pl|> for pl."""
+    return f"<|{language}|>"
+
+
+def language_code(value: str) -> str | None:
+    """Return the ISO 639-1 code of a detected language, e.g. pl for <|pl|> or pl. Return None if empty."""
+    code = value.strip().removeprefix("<|").removesuffix("|>").strip()
+    return code or None
+
+
+def generate_options(language: str | None, prompt: str | None) -> dict[str, str | bool]:
+    """Return the keyword arguments of one call of generate."""
+    options: dict[str, str | bool] = {"return_timestamps": True, "word_timestamps": True, "task": "transcribe"}
+    if language:
+        options["language"] = language_token(language)
+    if prompt:
+        options["hotwords"] = prompt
+    return options
+
+
+def _clamp(value: float, duration: float) -> float:
+    return min(max(value, 0.0), duration)
+
+
+def convert_result(result: WhisperResultLike, duration: float, language: str | None) -> ChunkResult:
+    """Make a chunk result from a result of generate.
+
+    The text is the first text of the result. Each text has no white space at its start and end.
+    The times are clamped to the chunk: 0 to duration. A segment end before its start (an open
+    last segment) becomes duration. Without segments, one segment covers the chunk, if the text
+    is not empty. The language is the detected language, else the given language.
+    """
+    text = result.texts[0].strip() if result.texts else ""
+    segments: list[Segment] = []
+    if result.chunks:
+        for chunk in result.chunks:
+            start = _clamp(chunk.start_ts, duration)
+            end = _clamp(chunk.end_ts, duration) if chunk.end_ts >= chunk.start_ts else duration
+            segments.append(Segment(start=start, end=end, text=chunk.text.strip()))
+    elif text:
+        segments.append(Segment(start=0.0, end=duration, text=text))
+    words: tuple[Word, ...] | None = None
+    if result.words is not None:
+        words = tuple(
+            Word(
+                start=_clamp(item.start_ts, duration),
+                end=_clamp(max(item.end_ts, item.start_ts), duration),
+                word=item.word.strip(),
+            )
+            for item in result.words
+        )
+    return ChunkResult(
+        text=text,
+        language=language_code(result.language) or language,
+        segments=tuple(segments),
+        words=words,
+    )
+
+
+class WhisperProvider(EngineProvider):
+    """Whisper with OpenVINO GenAI on the GPU. It detects the language and accepts a prompt."""
+
+    _CAPABILITIES = Capabilities(language_detection=True, prompt=True, word_times=True)
+
+    def __init__(self, pipeline: WhisperPipelineLike | None = None) -> None:
+        """pipeline is a loaded pipeline, e.g. a test double. Without it, load makes one."""
+        self._pipeline: WhisperPipelineLike | None = pipeline
+
+    @property
+    def capabilities(self) -> Capabilities:
+        return self._CAPABILITIES
+
+    def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
+        # Import here: the import of openvino_genai is slow, and the main process does not need it.
+        import openvino_genai
+
+        # word_timestamps must be on at the construction, else generate gives no word times.
+        options: dict[str, str | bool] = {"word_timestamps": True, CACHE_DIR_PROPERTY: str(cache_dir)}
+        # The assignment makes mypy check that WhisperPipeline satisfies WhisperPipelineLike.
+        self._pipeline = openvino_genai.WhisperPipeline(str(model_dir), backend, **options)
+
+    def transcribe(self, audio: Audio, language: str | None, prompt: str | None) -> ChunkResult:
+        pipeline = self._pipeline
+        if pipeline is None:
+            raise RuntimeError("the model is not loaded")
+        samples: list[float] = audio.tolist()
+        result = pipeline.generate(samples, **generate_options(language, prompt))
+        return convert_result(result, audio_duration(audio), language)
+
