@@ -32,7 +32,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # Python 3.14, ffmpeg, and the GPU compute runtime (OpenCL and Level Zero) of the distribution.
 # libze1 is the Level Zero loader of the distribution. libtbb12 is a dependency of the NPU compiler.
 # ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. A failed snapshot stops the build.
-RUN apt-get update -q \
+# The snapshot server can fail to deliver an index file under load: apt retries each download.
+RUN printf 'Acquire::Retries "10";\nAcquire::http::Timeout "120";\nAcquire::https::Timeout "120";\n' > /etc/apt/apt.conf.d/80-retries \
+    && apt-get update -q \
     && apt-get install -y -q --no-install-recommends ca-certificates \
     && apt-get update -q --snapshot "$APT_SNAPSHOT" --error-on=any \
     && apt-get upgrade -y -q \
