@@ -9,7 +9,7 @@ Open work and open issues. Check an item when its work is committed. The steps a
 - [x] 4c. Decode, split and merge (DESIGN, section 6.1.4).
 - [x] 4d. Selection, request list and chunk scheduler (DESIGN, sections 6.1.2, 6.1.3).
 - [x] 4e. HTTP API: transcriptions, jobs, models (DESIGN, section 6.1.1).
-- [ ] 4f. Deploy with `deploy.sh` of the deployment project; test on the target host.
+- [x] 4f. Deploy with `deploy.sh` of the deployment project; test on the target host.
 
 ## Step 8: Parakeet
 

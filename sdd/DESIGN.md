@@ -2,7 +2,7 @@
 
 This project uses the service variant of the SDD process. Section 6 defines the required behaviour of the service.
 
-Partly implemented: the code of step 5 of [TODO.md](TODO.md) exists, without the deployment. The later steps are open. [ADR-20261115-service_split](https://github.com/npstash/voice_code/blob/main/sdd/adr/ADR-20261115-service_split.md) of voice_code proposes the change that uses this service.
+Partly implemented: step 5 of [TODO.md](TODO.md) is implemented and deployed. The later steps are open. [ADR-20261115-service_split](https://github.com/npstash/voice_code/blob/main/sdd/adr/ADR-20261115-service_split.md) of voice_code proposes the change that uses this service.
 
 ## 1. Overview
 

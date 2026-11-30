@@ -190,7 +190,38 @@ None.
 
 ## 6. Manual tests
 
-None.
+### Deployment and smoke test on the target host
+
+Verifies: the deployment (DESIGN, section 9.1), the start of `serve` (section 6.1.6), and the operations of section 6.1.1.
+
+Preconditions:
+
+- The deployment project of the target host has the folder `gustaw_audio_service`. The service user exists.
+- The target host has a GPU and an NPU of Intel, the group `render`, Docker and `curl`.
+- The test folder holds `jfk.flac`, the 11 s sample of the Whisper repository (`tests/jfk.flac` of `openai/whisper`).
+
+Steps:
+
+1. Run `deploy.sh` of the folder `gustaw_audio_service` of the deployment project.
+   Expected: the image builds, and the container `gustaw_audio_service` starts.
+2. Wait until `127.0.0.1:38445` accepts connections. Read `docker logs gustaw_audio_service`.
+   Expected: each model is `present` or downloaded, then the line `listening on 127.0.0.1:38445`. No error.
+3. With the ffmpeg of the image, make `jfk16.wav` (16 kHz, mono, 16-bit) and `long.mp3` (the sample five times, each with 1.5 s of silence).
+   Expected: both files exist.
+4. `GET /v1/models`.
+   Expected: `200`, with the IDs of each configuration of `config/config.yaml` and `auto`.
+5. `POST /v1/audio/transcriptions` with `jfk16.wav`, `model=whisper-turbo-gpu`, `preferences=performance`, `response_format=verbose_json`.
+   Expected: `200`, `language` `en`, `model` `["whisper-turbo-gpu"]`, the text of the sample, in less than 3 s.
+6. `POST /v1/audio/transcriptions` with `jfk.flac`, `model=auto`, `language=en`, `prompt=Americans`.
+   Expected: `200`, a body with only `text`, the text of the sample.
+7. `POST /v1/audio/jobs` with `long.mp3`, `model=auto`, `preferences=background`, `response_format=verbose_json`. Read `GET /v1/audio/jobs/{id}` each second.
+   Expected: `202` with `status` `queued` and `chunks_total` `null`. Then `done` with 3 chunks, `duration` about 62.5, no warning, and the text five times.
+8. `DELETE /v1/audio/jobs/{id}`, then `GET /v1/audio/jobs/{id}`.
+   Expected: `200`, then `404`.
+9. Send these requests with `jfk16.wav`: `model=nope`; `preferences=fast`; `model=whisper-turbo-gpu` with `preferences=quality`; `language=xx`. Send a text file as `file` with `model=auto`. `GET` an unknown job ID.
+   Expected: `404`, `400`, `400`, `400`, `400`, `404`.
+10. After PERFORMANCE_PREFERENCE_REQUEST_GRACE (60 s) with no performance request, `POST /v1/audio/transcriptions` with `long.mp3` and `model=whisper-large-v3-gpu`.
+    Expected: `200`, the text five times, in much less time than the audio length.
 
 ## 7. Other tests
 
