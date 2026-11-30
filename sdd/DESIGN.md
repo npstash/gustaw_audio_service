@@ -398,6 +398,8 @@ If Persona DB is not reachable, the service returns the transcript. The speakers
 4. It cancels each request and removes each job. A synchronous request that waits gets `503`.
 5. It waits SHUTDOWN_TIMEOUT (10 s) at most for the handlers. Then it stops the worker pool and ends with exit code 0.
 
+The container gives the stop CONTAINER_STOP_GRACE (30 s) before Docker kills the process.
+
 ### 6.2 Component interfaces
 
 | Component | Interface | Used by |
@@ -883,6 +885,7 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | MAX_FIELD | 64 | KiB | — | Maximum size of a text field of the form |
 | FORM_OVERHEAD | 1 | MiB | — | Size of the body above MAX_UPLOAD for the other fields of the form |
 | SHUTDOWN_TIMEOUT | 10 | s | — | Maximum wait for the handlers after SIGTERM |
+| CONTAINER_STOP_GRACE | 30 | s | — | Time between SIGTERM and SIGKILL of the container (`stop_grace_period` of `compose.yaml`) |
 | OVERLAP | 4 | s | `split.overlap_s` | Overlap of two chunks after a cut with no silence |
 | MIN_SILENCE | 0.3 | s | `split.min_silence_s` | Minimum length of a pause that the splitter can cut at |
 | VAD_DEVICE | `CPU` | — | `split.vad_device` | OpenVINO device of the voice activity detector |
