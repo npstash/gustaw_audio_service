@@ -111,3 +111,4 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261130-42 Opus-5.5 8bf22a3b9f15 The container gives the stop 30 s before Docker kills the process
 - 20261130-43 Opus-5.5 ad115daaf0cd The image declares the commit argument after the install layers, so that a new commit reuses the layers of the packages
 - 20261130-44 Opus-5.5 e05073c3eec3 apt in the image retries each download 10 times, because the snapshot server can fail to deliver an index file
+- 20261130-45 Nestor d6c36f133f74 The grace time starts only after a performance request with at least one chunk that started; a performance request that ends with no chunk that started, e.g. after a failure of its decode or its split or a cancellation before its first chunk, starts no grace time; this adds an exception to 20261118-12

@@ -78,6 +78,7 @@ class ChunkScheduler:
             raise RuntimeError(f"the slot {backend} runs a chunk")
         self._busy[backend] = request
         request.running += 1
+        request.started = True
         if request.request_class is RequestClass.PERFORMANCE:
             self._performance_running += 1
         else:
@@ -98,11 +99,12 @@ class ChunkScheduler:
         """Note that the request left the request list: done, failed or cancelled."""
         for key in [key for key, holder in self._holders.items() if holder is request]:
             del self._holders[key]
-        if request.request_class is RequestClass.PERFORMANCE and request.running == 0:
+        # A performance request with no chunk that started does not use the GPU: it starts no grace time.
+        if request.request_class is RequestClass.PERFORMANCE and request.started and request.running == 0:
             self._start_grace()
 
     def _start_grace(self) -> None:
-        """Start the grace time: the last chunk of a performance request ended."""
+        """Start the grace time: the last chunk of a performance request with a chunk that started ended."""
         end = self._clock.now() + self._grace_s
         if self._grace_end is None or end > self._grace_end:
             self._grace_end = end

@@ -311,7 +311,7 @@ The class limits the backends that the request can use:
 **Rules.** When a slot is free, the scheduler selects the next chunk in this order:
 
 1. **Performance.** The oldest performance request gets all its chunks before any other request. A performance request is in work from the time that the request list accepts it, also during its decode. While a performance request is in work, no chunk of another request starts. If its configuration allows both backends, it uses both slots, and its chunks can finish out of order.
-2. **Grace.** The grace starts when the last chunk of the last performance request ends. This also applies to a performance request that fails or is cancelled. For PERFORMANCE_PREFERENCE_REQUEST_GRACE (60 s), the GPU takes no chunk of another class. The NPU stays in use.
+2. **Grace.** The grace starts when the last chunk of the last performance request ends. Only a performance request with a chunk that started starts the grace. This also applies when that request fails or is cancelled after the start of a chunk. A performance request with no chunk that started starts no grace, e.g. after a failure of its decode or its split, or a cancellation before its first chunk. For PERFORMANCE_PREFERENCE_REQUEST_GRACE (60 s), the GPU takes no chunk of another class. The NPU stays in use.
 3. **Normal.** The oldest ready normal request gets its chunks on the GPU, one at a time. A normal request that started keeps the GPU until it is complete. An older request that becomes ready later waits.
 4. **Background.** The oldest ready background request gets its chunks one at a time. A background request that started keeps its slot until it is complete. It runs on the NPU beside a normal request on the GPU. A background request that needs the GPU runs only when no normal request waits.
 
@@ -678,7 +678,7 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 | --- | --- | --- |
 | `next_request` | A backend | The request that gets the next chunk on the free slot, or none |
 | `start`, `end` | A backend, a request | — Notes the start and the end of a chunk on the slot |
-| `request_ended` | A request | — Releases the slots that it keeps, and starts the grace time for a performance request with no running chunk |
+| `request_ended` | A request | — Releases the slots that it keeps, and starts the grace time for a performance request with a chunk that started and with no running chunk |
 | `grace_remaining` | — | The seconds to the end of the grace time, or 0 |
 
 The transcription asks the scheduler after each change: a request is ready, a chunk ends, a request ends, the grace time ends. A chunk end changes all states first, then the transcription asks the scheduler. The grace time uses a `Clock` of `main/clock.py`. The service uses the clock of the event loop. The tests use a fake clock.

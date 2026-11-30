@@ -3,7 +3,7 @@
 An upload is the text "<tag> <chunks>". The fake decoder writes chunks * CHUNK_SAMPLES samples.
 Each sample of chunk i has the value tag * 100 + i: the fake worker pool then gives the tag of
 each call. The fake splitter cuts the audio at each CHUNK_SAMPLES samples. A gate stops the
-decode or the split of a tag until the test opens it.
+decode or the split of a tag until the test opens it. A tag in fail_tags fails after its gate.
 """
 from __future__ import annotations
 
@@ -56,13 +56,17 @@ def _tag_of(audio: DecodedAudio) -> int:
 
 
 class FakeDecoder(Decoder):
-    """folder holds the temporary audio files. cancelled lists the tags of the cancelled decodes."""
+    """folder holds the temporary audio files. cancelled lists the tags of the cancelled decodes.
+
+    The decode of a tag in fail_tags raises DecodeError after its gate.
+    """
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.gates = Gates()
         self.cancelled: list[int] = []
         self.decoded: list[DecodedAudio] = []
+        self.fail_tags: set[int] = set()
 
     async def decode(self, upload: bytes) -> DecodedAudio:
         if upload.startswith(BAD):
@@ -74,6 +78,8 @@ class FakeDecoder(Decoder):
         except asyncio.CancelledError:
             self.cancelled.append(tag)
             raise
+        if tag in self.fail_tags:
+            raise DecodeError("fake: decode failure")
         samples = numpy.concatenate(
             [numpy.full(CHUNK_SAMPLES, chunk_tag(tag, index), dtype=SAMPLE_DTYPE) for index in range(chunks)]
         )

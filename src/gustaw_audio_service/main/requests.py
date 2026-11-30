@@ -47,6 +47,8 @@ class Request:
         self.pending: deque[Chunk] = deque()
         # The number of chunks of this request that run on a slot. It counts also after the end.
         self.running = 0
+        # True after the first chunk of this request started on a slot.
+        self.started = False
         self.results: list[tuple[Chunk, ChunkResult]] = []
         self.configurations: list[str] = []
         self.transcript: Transcript | None = None

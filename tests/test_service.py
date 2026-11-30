@@ -256,6 +256,78 @@ def test_grace_starts_at_the_end_of_the_last_chunk_and_blocks_only_the_gpu(tmp_p
     _run(tmp_path, body)
 
 
+@pytest.mark.parametrize("ending", ["decode_failed", "split_failed", "cancelled"])
+def test_a_performance_request_with_no_chunk_that_ran_starts_no_grace(tmp_path: Path, ending: str) -> None:
+    async def body(harness: Harness) -> None:
+        if ending == "split_failed":
+            harness.splitter.gates.close(1)
+            harness.splitter.fail_tags.add(1)
+        else:
+            harness.decoder.gates.close(1)
+            if ending == "decode_failed":
+                harness.decoder.fail_tags.add(1)
+        performance = await harness.submit(1, 1, "auto")
+        normal = await harness.submit(2, 1, LARGE)
+        # The performance request is in work: the normal request waits.
+        assert harness.running() == []
+        if ending == "cancelled":
+            performance.cancel()
+        elif ending == "split_failed":
+            harness.splitter.gates.open(1)
+        else:
+            harness.decoder.gates.open(1)
+        await settle()
+        # No chunk of the performance request ran: no grace time, and the normal request gets the GPU at once.
+        assert harness.service.scheduler.grace_remaining() == 0
+        assert harness.running() == [(LARGE, 200)]
+        await harness.complete(2, 0)
+        await normal.result()
+        if ending == "cancelled":
+            with pytest.raises(RequestCancelledError):
+                await performance.result()
+        elif ending == "decode_failed":
+            with pytest.raises(DecodeFailedError):
+                await performance.result()
+        else:
+            with pytest.raises(RuntimeError):
+                await performance.result()
+        assert harness.started() == [200]
+
+    _run(tmp_path, body)
+
+
+@pytest.mark.parametrize("ending", ["failed", "cancelled"])
+def test_a_performance_request_that_ends_after_a_chunk_ran_starts_the_grace(tmp_path: Path, ending: str) -> None:
+    async def body(harness: Harness) -> None:
+        performance = await harness.submit(1, 2, "auto")
+        normal = await harness.submit(2, 1, LARGE)
+        await harness.complete(1, 0)
+        assert harness.running() == [(TURBO, 101)]
+        if ending == "failed":
+            harness.pool.fail(harness.call(1, 1), _failure(FailureReason.ERROR, TURBO))
+            await settle()
+        else:
+            performance.cancel()
+            await settle()
+            # The chunk that runs still blocks the GPU.
+            assert harness.running() == [(TURBO, 101)]
+            await harness.complete(1, 1)
+        # The grace time starts at the end of the last chunk.
+        assert harness.service.scheduler.grace_remaining() == GRACE_S
+        assert harness.running() == []
+        await harness.advance(GRACE_S - 1)
+        assert harness.running() == []
+        await harness.advance(1)
+        assert harness.running() == [(LARGE, 200)]
+        await harness.complete(2, 0)
+        await normal.result()
+        expected: type[Exception] = RequestChunkFailedError if ending == "failed" else RequestCancelledError
+        with pytest.raises(expected):
+            await performance.result()
+
+    _run(tmp_path, body)
+
+
 def test_normal_requests_run_by_readiness_and_keep_the_gpu(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         harness.decoder.gates.close(1)
