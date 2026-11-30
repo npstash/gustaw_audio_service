@@ -5,6 +5,7 @@ below; the types of openvino_genai satisfy them, and mypy checks this in load an
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
@@ -14,6 +15,17 @@ from gustaw_audio_service.worker.engine import EngineProvider
 
 # The OpenVINO property of the folder of the compile cache.
 CACHE_DIR_PROPERTY: str = "CACHE_DIR"
+# The file of the model folder with the language tokens of the model, in the key LANGUAGE_KEY.
+GENERATION_CONFIG_FILE: str = "generation_config.json"
+LANGUAGE_KEY: str = "lang_to_id"
+# The language codes of Whisper large-v3. They apply if the model folder does not give its languages.
+WHISPER_LANGUAGES: frozenset[str] = frozenset(
+    (
+        "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg "
+        "lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so "
+        "af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue"
+    ).split()
+)
 
 
 class WhisperChunkLike(Protocol):
@@ -73,6 +85,23 @@ def language_code(value: str) -> str | None:
     """Return the ISO 639-1 code of a detected language, e.g. pl for <|pl|> or pl. Return None if empty."""
     code = value.strip().removeprefix("<|").removesuffix("|>").strip()
     return code or None
+
+
+def model_languages(model_dir: Path) -> frozenset[str]:
+    """Return the language codes of the tokens in LANGUAGE_KEY of GENERATION_CONFIG_FILE of the model folder.
+
+    Return WHISPER_LANGUAGES if the file cannot be read or has no language tokens.
+    """
+    try:
+        data: object = json.loads((model_dir / GENERATION_CONFIG_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return WHISPER_LANGUAGES
+    tokens = data.get(LANGUAGE_KEY) if isinstance(data, dict) else None
+    if not isinstance(tokens, dict):
+        return WHISPER_LANGUAGES
+    codes = {language_code(token) for token in tokens if isinstance(token, str)}
+    result = frozenset(code for code in codes if code is not None)
+    return result or WHISPER_LANGUAGES
 
 
 def generate_options(language: str | None, prompt: str | None) -> dict[str, str | bool]:
@@ -136,6 +165,9 @@ class WhisperProvider(EngineProvider):
     @property
     def capabilities(self) -> Capabilities:
         return self._CAPABILITIES
+
+    def languages(self, model_dir: Path) -> frozenset[str] | None:
+        return model_languages(model_dir)
 
     def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
         # Import here: the import of openvino_genai is slow, and the main process does not need it.

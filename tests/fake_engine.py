@@ -29,6 +29,8 @@ SLOW_S: float = 1.0
 HANG_S: float = 60.0
 
 CAPABILITIES: Capabilities = Capabilities(language_detection=True, prompt=False, word_times=True)
+# The languages of each model of the fake.
+LANGUAGES: frozenset[str] = frozenset({"en", "pl"})
 
 
 def chunk(behaviour: float, samples: int = 1600) -> Audio:
@@ -65,6 +67,9 @@ class FakeEngine(EngineProvider):
     @property
     def capabilities(self) -> Capabilities:
         return CAPABILITIES
+
+    def languages(self, model_dir: Path) -> frozenset[str] | None:
+        return LANGUAGES
 
     def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
         number = len(loads(self._state_dir)) + 1

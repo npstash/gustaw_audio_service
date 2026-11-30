@@ -38,6 +38,13 @@ class WorkerPool(ABC):
         """
 
     @abstractmethod
+    def languages(self, configuration_id: str) -> frozenset[str] | None:
+        """Return the language codes that the model of the configuration accepts, or None for no limit.
+
+        The call does not load a model. Raise UnknownConfigurationError for an ID that has no worker.
+        """
+
+    @abstractmethod
     async def run(self, configuration_id: str, audio: Audio, language: str | None, prompt: str | None) -> ChunkResult:
         """Transcribe one chunk on the worker of the configuration and return its result.
 

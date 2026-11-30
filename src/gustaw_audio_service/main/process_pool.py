@@ -163,6 +163,8 @@ class ProcessWorkerPool(WorkerPool):
             if spec.configuration_id in self._workers:
                 raise ValueError(f"two workers for the configuration {spec.configuration_id!r}")
             self._workers[spec.configuration_id] = _Worker(spec=spec, capabilities=spec.factory().capabilities)
+        # The languages of each configuration. The first call of languages reads them from the model folder.
+        self._languages: dict[str, frozenset[str] | None] = {}
         self._chunk_timeout_s = chunk_timeout_s
         self._stop_grace_s = stop_grace_s
         self._chunk_ids = itertools.count(1)
@@ -182,6 +184,13 @@ class ProcessWorkerPool(WorkerPool):
 
     def capabilities(self, configuration_id: str) -> Capabilities:
         return self._worker(configuration_id).capabilities
+
+    def languages(self, configuration_id: str) -> frozenset[str] | None:
+        worker = self._worker(configuration_id)
+        if configuration_id not in self._languages:
+            # A new provider that is not loaded: it reads only the files of the model folder.
+            self._languages[configuration_id] = worker.spec.factory().languages(worker.spec.model_dir)
+        return self._languages[configuration_id]
 
     def is_running(self, configuration_id: str) -> bool:
         """Return True if the worker of the configuration has a process."""
@@ -211,6 +220,8 @@ class ProcessWorkerPool(WorkerPool):
                         raise WorkerPoolStoppedError()
                     if worker.process is None:
                         await self._launch(worker)
+                # Read the languages now: the model folder exists, and the api needs them for the first request.
+                await asyncio.to_thread(self.languages, worker.spec.configuration_id)
         except BaseException:
             await self.stop()
             raise

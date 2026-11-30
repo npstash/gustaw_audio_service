@@ -2,7 +2,7 @@
 
 The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
-Status: the project files, the image, the model download, the worker process, the worker pool, the engine provider `whisper`, the decode, the split and the merge, the selection, the request list and the chunk scheduler. The service does not run yet: `serve` downloads the models, then stops with an error.
+Status: the project files, the image, the model download, the worker process, the worker pool, the engine provider `whisper`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. Not tested on the target host: the deployment is step 4f of [TODO.md](sdd/TODO.md). The speaker fields and Parakeet are later steps.
 
 ## Commands
 
@@ -11,11 +11,27 @@ Status: the project files, the image, the model download, the worker process, th
 | `./run.sh test [pytest args]` | Make the venv in `.venv/`, install the dev requirements and run the tests. The tests with the mark `target` do not run. On the target host, `-m target` selects them. `-m target_ffmpeg` selects the tests that need ffmpeg on the PATH. `-m target_vad_model` selects the tests that need the downloaded model `silero-vad`. |
 | `./run.sh download [--config FILE]` | Make the venv and download the models into the models folder. |
 | `python -m gustaw_audio_service [--config FILE] download` | Download the models into the models folder. |
-| `python -m gustaw_audio_service [--config FILE] serve` | Download the models, then start the service. |
+| `python -m gustaw_audio_service [--config FILE] serve` | Download the models, load the voice activity detector and the workers, then start the HTTP API on `server.host:server.port`. SIGTERM or SIGINT stops it. |
 | `./update.sh [--dry-run] [--no-up] [--pull] [--purge] [--override FILE]` | Host: pull the branch, build the image, run `prepare.sh`, start the container. |
 | `./prepare.sh [--dry-run] [--override FILE]` | Host: make the host folders, copy `compose.yaml` into the deploy folder, write `.env`. |
 
 `--config` comes before the sub-command.
+
+## API
+
+The API follows the OpenAI transcription API, with added fields. The operations are in [DESIGN.md](sdd/DESIGN.md), section 6.1.1.
+
+| Operation | Description |
+| --- | --- |
+| `POST /v1/audio/transcriptions` | A multipart form with `file` and `model`. The answer comes when the transcript is done. |
+| `POST /v1/audio/jobs` | The same form. The answer is `202` with the job. |
+| `GET /v1/audio/jobs/{id}` | The state and the result of a job. |
+| `DELETE /v1/audio/jobs/{id}` | Cancel and remove a job. |
+| `GET /v1/models` | The configurations and `auto`. |
+
+Example: `curl -F file=@clip.wav -F model=auto http://127.0.0.1:38445/v1/audio/transcriptions`.
+
+The service writes one log line for each request to the standard output.
 
 ## Configuration
 
@@ -102,6 +118,11 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/main/clock.py` | The clock of the grace time. |
 | `src/gustaw_audio_service/main/transcription.py` | The interface of the transcription of a request: submit, the request handle. |
 | `src/gustaw_audio_service/main/service.py` | The transcription of a request from its acceptance to its result. |
+| `src/gustaw_audio_service/main/api.py` | The HTTP API: the routes, the error answers and the log line of each request. |
+| `src/gustaw_audio_service/main/forms.py` | The read of the multipart form and the check of its fields. |
+| `src/gustaw_audio_service/main/responses.py` | The JSON bodies: the result, the error form and the model list. |
+| `src/gustaw_audio_service/main/jobs.py` | The job store in memory. |
+| `src/gustaw_audio_service/main/server.py` | The start and the stop of the service: the loads, the HTTP server, the signals. |
 | `src/gustaw_audio_service/worker/` | The worker process. |
 | `src/gustaw_audio_service/worker/engine.py` | The interface of an engine provider. |
 | `src/gustaw_audio_service/worker/registry.py` | The engine providers by engine name. |

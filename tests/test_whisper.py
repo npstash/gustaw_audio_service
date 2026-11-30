@@ -1,9 +1,11 @@
 """Tests of the engine provider whisper with fake result objects of openvino_genai. No test loads a model."""
 
+import json
 import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy
 import pytest
@@ -11,6 +13,8 @@ import pytest
 from gustaw_audio_service.shared import SAMPLE_RATE, Segment, Word
 from gustaw_audio_service.worker.registry import ENGINE_PROVIDERS, engine_factory
 from gustaw_audio_service.worker.whisper import (
+    GENERATION_CONFIG_FILE,
+    WHISPER_LANGUAGES,
     WhisperProvider,
     WhisperResultLike,
     convert_result,
@@ -126,8 +130,26 @@ def test_registry_has_whisper() -> None:
 
 def test_the_main_process_modules_do_not_import_openvino() -> None:
     code = (
-        "import sys, gustaw_audio_service.main.process_pool, gustaw_audio_service.worker.registry; "
+        "import pathlib, sys, gustaw_audio_service.main.server, gustaw_audio_service.worker.registry; "
+        "from gustaw_audio_service.worker.whisper import WhisperProvider; "
+        "WhisperProvider().languages(pathlib.Path('.')); "
         "print(sorted(name for name in sys.modules if name.startswith('openvino')))"
     )
     output = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert output.strip() == "[]"
+
+
+def test_languages_come_from_the_generation_config_of_the_model(tmp_path: Path) -> None:
+    (tmp_path / GENERATION_CONFIG_FILE).write_text(
+        json.dumps({"lang_to_id": {"<|en|>": 50259, "<|pl|>": 50269, "<|haw|>": 50352}}), encoding="utf-8"
+    )
+    assert WhisperProvider().languages(tmp_path) == frozenset({"en", "pl", "haw"})
+
+
+@pytest.mark.parametrize("content", [None, "not json", "[]", '{"lang_to_id": []}', '{"lang_to_id": {}}', "{}"])
+def test_languages_fall_back_to_the_whisper_list(tmp_path: Path, content: str | None) -> None:
+    if content is not None:
+        (tmp_path / GENERATION_CONFIG_FILE).write_text(content, encoding="utf-8")
+    assert WhisperProvider().languages(tmp_path) == WHISPER_LANGUAGES
+    assert len(WHISPER_LANGUAGES) == 100
+    assert {"en", "pl", "de", "yue"} <= WHISPER_LANGUAGES

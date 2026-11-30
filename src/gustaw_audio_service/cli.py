@@ -13,7 +13,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from gustaw_audio_service.config import ConfigError, load_config, select_config_path
+from gustaw_audio_service.config import Config, ConfigError, load_config, select_config_path
 from gustaw_audio_service.download import (
     DownloadError,
     SnapshotFunction,
@@ -21,12 +21,15 @@ from gustaw_audio_service.download import (
     hugging_face_snapshot,
     models_dir,
 )
+from gustaw_audio_service.main.server import default_components, run
+from gustaw_audio_service.worker.registry import UnknownEngineError
 
 EXIT_OK: int = 0
 EXIT_FAILURE: int = 1
 
 
-def _download(config_path: Path, snapshot: SnapshotFunction) -> int:
+def _download(config_path: Path, snapshot: SnapshotFunction) -> Config | None:
+    """Load the configuration and download its models. Return None after an error."""
     try:
         print(f"configuration: {config_path}", file=sys.stderr)
         config = load_config(config_path)
@@ -35,11 +38,20 @@ def _download(config_path: Path, snapshot: SnapshotFunction) -> int:
         downloaded = download_models(root, config.models.values(), snapshot)
     except (ConfigError, DownloadError) as error:
         print(f"error: {error}", file=sys.stderr)
-        return EXIT_FAILURE
+        return None
     for name in config.models:
         state = "downloaded" if name in downloaded else "present"
         print(f"{name}: {state}", file=sys.stderr)
-    return EXIT_OK
+    return config
+
+
+def _serve(config: Config) -> int:
+    try:
+        components = default_components(config, models_dir())
+    except UnknownEngineError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_FAILURE
+    return run(config, components)
 
 
 def main(argv: Sequence[str] | None = None, snapshot: SnapshotFunction = hugging_face_snapshot) -> int:
@@ -59,8 +71,9 @@ def main(argv: Sequence[str] | None = None, snapshot: SnapshotFunction = hugging
     explicit: Path | None = args.config
     config_path = select_config_path(explicit)
 
-    result = _download(config_path, snapshot)
-    if result != EXIT_OK or command == "download":
-        return result
-    print("error: serve is not implemented", file=sys.stderr)
-    return EXIT_FAILURE
+    config = _download(config_path, snapshot)
+    if config is None:
+        return EXIT_FAILURE
+    if command == "download":
+        return EXIT_OK
+    return _serve(config)

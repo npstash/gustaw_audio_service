@@ -68,6 +68,15 @@ def test_ids_and_capabilities(tmp_path: Path, factory: PoolFactory) -> None:
 
 
 @pytest.mark.parametrize("factory", FACTORIES, ids=["process", "fake"])
+def test_languages(tmp_path: Path, factory: PoolFactory) -> None:
+    pool, _ = factory(tmp_path)
+    assert fake_engine.LANGUAGES == fake_worker_pool.LANGUAGES
+    assert pool.languages("b-npu") == fake_engine.LANGUAGES
+    with pytest.raises(UnknownConfigurationError):
+        pool.languages("unknown")
+
+
+@pytest.mark.parametrize("factory", FACTORIES, ids=["process", "fake"])
 def test_run_returns_a_result_in_arrival_order(tmp_path: Path, factory: PoolFactory) -> None:
     pool, _ = factory(tmp_path)
     ended: list[int] = []

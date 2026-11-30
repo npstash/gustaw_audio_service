@@ -49,9 +49,10 @@ class Harness:
         capabilities: Mapping[str, Capabilities] | None = None,
         limit: int = 8,
         non_performance_limit: int = 4,
+        languages: Mapping[str, frozenset[str] | None] | None = None,
     ) -> None:
         self.folder = folder
-        self.pool = FakeWorkerPool(capabilities or {item: CAPABILITIES for item in WORKERS})
+        self.pool = FakeWorkerPool(capabilities or {item: CAPABILITIES for item in WORKERS}, languages=languages)
         self.decoder = FakeDecoder(folder)
         self.splitter = FakeSplitter()
         self.clock = FakeClock()
@@ -561,3 +562,24 @@ def test_a_configuration_without_a_worker_is_rejected(tmp_path: Path) -> None:
             pool=FakeWorkerPool({TURBO: CAPABILITIES}),
             clock=FakeClock(),
         )
+
+
+def test_a_language_that_a_configuration_does_not_know_is_rejected(tmp_path: Path) -> None:
+    async def main() -> None:
+        languages: dict[str, frozenset[str] | None] = {PARAKEET_NPU: frozenset({"de"}), PARAKEET_GPU: None}
+        harness = Harness(tmp_path / "audio", languages=languages)
+        with pytest.raises(InvalidValueError) as error:
+            await harness.submit(1, 1, TURBO, language="xx")
+        assert (error.value.status, error.value.code, error.value.param) == (400, "invalid_value", "language")
+        # Each worker of the request must know the language. A worker with no list accepts each language.
+        with pytest.raises(InvalidValueError):
+            await harness.submit(1, 1, "parakeet", "performance", language="pl")
+        assert len(harness.service.requests) == 0
+        assert harness.decoder.decoded == []
+        handle = await harness.submit(2, 1, PARAKEET_GPU, language="xx")
+        handle.cancel()
+        handle = await harness.submit(3, 1, "parakeet", "performance", language="de")
+        handle.cancel()
+        await settle()
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))

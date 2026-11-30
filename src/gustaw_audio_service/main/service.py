@@ -15,7 +15,12 @@ from gustaw_audio_service.config import Config, EngineConfig, SelectionConfig
 from gustaw_audio_service.main.chunks import Chunk
 from gustaw_audio_service.main.clock import Clock, LoopClock
 from gustaw_audio_service.main.decoder import DecodeError, Decoder
-from gustaw_audio_service.main.errors import DecodeFailedError, RequestCancelledError, RequestChunkFailedError
+from gustaw_audio_service.main.errors import (
+    DecodeFailedError,
+    InvalidValueError,
+    RequestCancelledError,
+    RequestChunkFailedError,
+)
 from gustaw_audio_service.main.merger import Merger, MergeWarning, Transcript
 from gustaw_audio_service.main.requests import Phase, Request, RequestList
 from gustaw_audio_service.main.scheduler import ChunkScheduler
@@ -66,6 +71,10 @@ class _Handle(RequestHandle):
     @property
     def error(self) -> Exception | None:
         return self._request.error
+
+    @property
+    def transcript(self) -> Transcript | None:
+        return self._request.transcript if self._request.state is RequestState.DONE else None
 
     async def result(self) -> Transcript:
         await self._request.ended.wait()
@@ -165,9 +174,21 @@ class ScheduledTranscriptionService(TranscriptionService):
             raise RuntimeError("the service is closed")
         labels = parse_preferences(form.preferences)
         selection = select(self._configurations, self._defaults, form.model, labels)
+        self._check_language(selection, form.language)
         request = self._requests.add(selection, form.language, form.prompt)
         self._prepare_tasks[request] = self._task(asyncio.create_task(self._prepare(request, upload)))
         return _Handle(self, request)
+
+    def _check_language(self, selection: Selection, language: str | None) -> None:
+        """Raise InvalidValueError if a configuration of the selection does not accept the language."""
+        if language is None:
+            return
+        for configuration_id in dict.fromkeys(selection.workers.values()):
+            known = self._pool.languages(configuration_id)
+            if known is not None and language not in known:
+                raise InvalidValueError(
+                    f"the configuration {configuration_id!r} does not know the language {language!r}", "language"
+                )
 
     async def _prepare(self, request: Request, upload: bytes) -> None:
         """Decode and split the audio of the request. The request is then ready for the scheduler."""

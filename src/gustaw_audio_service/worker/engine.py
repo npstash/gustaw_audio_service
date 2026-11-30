@@ -21,6 +21,14 @@ class EngineProvider(ABC):
         """Return the capabilities. They do not depend on the load."""
 
     @abstractmethod
+    def languages(self, model_dir: Path) -> frozenset[str] | None:
+        """Return the language codes that the model of model_dir accepts, or None for no limit.
+
+        The call does not load the model and imports no inference library. The main process
+        calls it to validate the language of a request.
+        """
+
+    @abstractmethod
     def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
         """Load the model of model_dir on the backend (GPU or NPU).
 

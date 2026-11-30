@@ -23,6 +23,8 @@ from gustaw_audio_service.shared import (
 )
 
 CAPABILITIES: Capabilities = Capabilities(language_detection=True, prompt=True, word_times=False)
+# The languages of each worker, like fake_engine.LANGUAGES.
+LANGUAGES: frozenset[str] = frozenset({"en", "pl"})
 
 
 def default_result(audio: Audio, language: str | None) -> ChunkResult:
@@ -65,10 +67,20 @@ class FakeCall:
 
 
 class FakeWorkerPool(WorkerPool):
-    """capabilities gives the configuration IDs with a worker and their capabilities."""
+    """capabilities gives the configuration IDs with a worker and their capabilities.
 
-    def __init__(self, capabilities: Mapping[str, Capabilities], auto_complete: bool = False) -> None:
+    languages gives the languages of a configuration; LANGUAGES applies to each other configuration.
+    """
+
+    def __init__(
+        self,
+        capabilities: Mapping[str, Capabilities],
+        auto_complete: bool = False,
+        languages: Mapping[str, frozenset[str] | None] | None = None,
+    ) -> None:
         self._capabilities = dict(capabilities)
+        self._languages: dict[str, frozenset[str] | None] = {item: LANGUAGES for item in capabilities}
+        self._languages.update(languages or {})
         self._auto_complete = auto_complete
         self._locks = {configuration_id: asyncio.Lock() for configuration_id in capabilities}
         self.calls: list[FakeCall] = []
@@ -84,6 +96,11 @@ class FakeWorkerPool(WorkerPool):
         if configuration_id not in self._capabilities:
             raise UnknownConfigurationError(configuration_id)
         return self._capabilities[configuration_id]
+
+    def languages(self, configuration_id: str) -> frozenset[str] | None:
+        if configuration_id not in self._capabilities:
+            raise UnknownConfigurationError(configuration_id)
+        return self._languages[configuration_id]
 
     async def start(self) -> None:
         if self.stopped:

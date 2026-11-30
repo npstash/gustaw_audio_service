@@ -78,6 +78,11 @@ class RequestHandle(ABC):
     def error(self) -> Exception | None:
         """Return the error of a failed request, else None."""
 
+    @property
+    @abstractmethod
+    def transcript(self) -> Transcript | None:
+        """Return the transcript of a done request, else None."""
+
     @abstractmethod
     async def result(self) -> Transcript:
         """Wait for the end of the request and return its transcript.
@@ -104,7 +109,8 @@ class TranscriptionService(ABC):
         """Select the configuration, add the request to the request list and start its decode.
 
         Return at once, before the decode. Raise InvalidValueError or ModelNotFoundError for
-        the fields, and RequestListFullError if the request list is full. Raise RuntimeError
+        the fields, also InvalidValueError for a language that a configuration of the request
+        does not accept, and RequestListFullError if the request list is full. Raise RuntimeError
         after close.
         """
 

@@ -99,3 +99,12 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261130-30 Opus-5.5 0f1850df65ad A request is queued until its first chunk starts; a cancelled request keeps its state
 - 20261130-31 Opus-5.5 0f1850df65ad A prompt for a configuration with no prompt capability gives the result warning prompt_ignored
 - 20261130-32 Opus-5.5 0f1850df65ad A field preferences with no text or only white space has no labels
+- 20261130-33 Opus-5.5 cf7033131bf2 An error of a request that is not in the error table of the API gives 500 server_error with the code internal_error, and the service logs it
+- 20261130-34 Opus-5.5 cf7033131bf2 Each configuration of a request must know the request language, else 400 invalid_value; a Whisper configuration knows the language tokens of its model folder, else the fixed list of Whisper large-v3; the engine provider reads them without a load
+- 20261130-35 Opus-5.5 cf7033131bf2 A client that closes the connection of a synchronous request cancels its handler, and the handler cancels the request
+- 20261130-36 Opus-5.5 cf7033131bf2 At SIGTERM or SIGINT the service closes its socket, answers each new and each waiting request with 503 service_stopping, removes each job, waits for the handlers and stops the worker pool
+- 20261130-37 Opus-5.5 cf7033131bf2 The service accepts the field speakers with none, identify and diarize and adds no speaker fields until the speaker step exists
+- 20261130-38 Opus-5.5 cf7033131bf2 A form field that the API does not know has no effect; a known field that is two times in the form gives 400 invalid_value; an empty optional field counts as not given
+- 20261130-39 Opus-5.5 cf7033131bf2 The error of a job is the inner object of the error form; DELETE of a job answers 200 with id, object audio.job.deleted and deleted true
+- 20261130-40 Opus-5.5 cf7033131bf2 The main process writes one log line for each request to the standard output with the method, the path, the status and the time, and with no audio and no transcript text
+- 20261130-41 Opus-5.5 cf7033131bf2 A SIGTERM or SIGINT during the load stops the service after the load with exit code 0, and the HTTP server does not open

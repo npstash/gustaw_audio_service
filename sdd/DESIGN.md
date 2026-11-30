@@ -2,7 +2,7 @@
 
 This project uses the service variant of the SDD process. Section 6 defines the required behaviour of the service.
 
-Not implemented: this document is the design before the implementation. [ADR-20261115-service_split](https://github.com/npstash/voice_code/blob/main/sdd/adr/ADR-20261115-service_split.md) of voice_code proposes the change that uses this service.
+Partly implemented: the code of step 5 of [TODO.md](TODO.md) exists, without the deployment. The later steps are open. [ADR-20261115-service_split](https://github.com/npstash/voice_code/blob/main/sdd/adr/ADR-20261115-service_split.md) of voice_code proposes the change that uses this service.
 
 ## 1. Overview
 
@@ -138,7 +138,7 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | `GET /v1/audio/jobs/{id}` | `Job` (see "Jobs"). `404` for an unknown job. |
 | `DELETE /v1/audio/jobs/{id}` | Cancels a job that is not done (see "Cancellation"). Removes the job and its result. `404` for an unknown job. |
 | `GET /v1/models` | The list of the allowed configurations and of `auto` (see "Configurations"). |
-| Errors | The OpenAI error form: `error` with `message`, `type` and `code` (see "Errors"). |
+| Errors | The OpenAI error form: `error` with `message`, `type`, `code` and `param` (see "Errors"). |
 
 **Request.** Form fields:
 
@@ -151,6 +151,17 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | `response_format` | no | `json` (default): only `text`. `verbose_json`: all fields. Other values give `400`. |
 | `preferences` | no | Added field. An ordered list of the labels `performance`, `quality`, `background`, separated by commas. |
 | `speakers` | no | Added field. `none` (default), `identify` or `diarize`. |
+
+The body is `multipart/form-data`. Other content types give `400` `invalid_value`.
+
+- A field that is not in the table has no effect.
+- A field of the table that is two times in the form gives `400` `invalid_value`.
+- The service ignores the white space at the start and the end of each text field, except `preferences` (section 6.1.2).
+- An empty `language`, `prompt`, `response_format` or `speakers` counts as not given.
+- The service changes `language` to lowercase. Each configuration of the request must know the language, else `400` `invalid_value`. A Whisper configuration knows the language tokens of its model folder.
+- A text field is at most MAX_FIELD (64 KiB). A longer field gives `400` `invalid_value`.
+- The body is at most MAX_UPLOAD (30 MB) and FORM_OVERHEAD (1 MiB). One MB of MAX_UPLOAD is 1 048 576 bytes.
+- The service accepts each value of `speakers`, but the result has no speaker fields before step 9 of [TODO.md](TODO.md).
 
 A function that the configuration does not support is not an error. The result says that it was not possible. A `prompt` for a configuration with no `prompt` capability has no effect. The result then gets a warning with the code `prompt_ignored`.
 
@@ -168,7 +179,7 @@ A function that the configuration does not support is not an error. The result s
 | `speakers` | Added field, only on request. A list. Each entry has a label of this result (`S1`), `identity` (the ID in Persona DB, or `null`), `metadata` (or `null`) and `score`. |
 | `dialogue` | Added field, only for `diarize`. A list of turns. Each turn has `speaker`, `start`, `end` and `text`. |
 
-The result has no word list. The service uses word times only inside.
+The result has no word list. The service uses word times only inside. Each time of the result has three decimals.
 
 **Errors.**
 
@@ -181,6 +192,12 @@ The result has no word list. The service uses word times only inside.
 | `413` | `invalid_request_error` | `upload_too_large` | An upload over MAX_UPLOAD (30 MB). |
 | `429` | `rate_limit_error` | `request_list_full` | The request list is full. The answer has the header `Retry-After`. |
 | `500` | `server_error` | `chunk_failed` | A chunk failed two times (see "Failures"). |
+| `500` | `server_error` | `internal_error` | Each other error of a request, e.g. a stopped worker pool. The service logs the error. |
+| `503` | `server_error` | `service_stopping` | The service stops (section 6.1.6). A synchronous request that waits gets this answer too. |
+| `404` | `invalid_request_error` | `unknown_url` | A path with no operation. |
+| `405` | `invalid_request_error` | `method_not_allowed` | A method that the path does not have. |
+
+`param` is the name of the form field of the error, or `null`. The answer `429` has `Retry-After` RETRY_AFTER (5 s).
 
 **Failures.** A worker fails a chunk when it ends, gives an error, or gives no result in CHUNK_TIMEOUT (300 s). After the timeout, the worker pool stops the worker.
 
@@ -195,7 +212,13 @@ The result has no word list. The service uses word times only inside.
 - The chunks of the request that did not start do not run.
 - A chunk of the request that runs is not stopped. The service ignores its result.
 
-**Jobs.** A job follows the same selection and scheduling rules as a synchronous request. The job store is in memory. A restart of the service loses each job. A job stays for JOB_RESULT_TTL (3600 s) after it is `done` or `failed`. `Job` has these fields:
+**Jobs.** A job follows the same selection and scheduling rules as a synchronous request. The job store is in memory. A restart of the service loses each job. A job stays for JOB_RESULT_TTL (3600 s) after it is `done` or `failed`.
+
+- `POST /v1/audio/jobs` checks the form, the selection and the request list before the answer. These errors give the same answers as a synchronous request. A decode error goes into the job.
+- The answer `202` has the header `Location` with the path of the job.
+- `DELETE` answers `200` with `id`, `object` (`audio.job.deleted`) and `deleted` (`true`).
+
+`Job` has these fields:
 
 | Field | Description |
 | --- | --- |
@@ -206,7 +229,7 @@ The result has no word list. The service uses word times only inside.
 | `chunks_done` | The number of chunks done. |
 | `chunks_total` | The number of chunks, or `null` before the split. |
 | `result` | The result in the `response_format` of the request, or `null`. |
-| `error` | The error form, or `null`. |
+| `error` | The object in `error` of the error form (`message`, `type`, `code`, `param`), or `null`. |
 
 **Configurations.** A configuration is one engine with one model. It can name one backend. A configuration with no backend runs on each backend that has the model. Each one has:
 
@@ -223,6 +246,7 @@ The result has no word list. The service uses word times only inside.
 
 - Each entry has the OpenAI fields `id`, `object` (`model`), `created` (the start time of the service) and `owned_by` (`gustaw_audio_service`).
 - The entry of a configuration has the properties above as added fields. `capabilities` is a list. An entry has no `backend` if the configuration has none.
+- A configuration with no backend has the capabilities of a worker of its model. With no such worker, it has no entry.
 - The entry of `auto` has only the added field `engine`, with the value of DEFAULT_ENGINE (`whisper`).
 
 Default set:
@@ -356,7 +380,7 @@ If Persona DB is not reachable, the service returns the transcript. The speakers
 | Operation | Description |
 | --- | --- |
 | `python -m gustaw_audio_service [--config FILE] download` | Downloads each model of the configuration that is not in the models folder (section 9.1). |
-| `python -m gustaw_audio_service [--config FILE] serve` | Downloads the models, then starts the service. The image runs `serve`. |
+| `python -m gustaw_audio_service [--config FILE] serve` | Downloads the models, then starts the service. The image runs `serve`. SIGTERM and SIGINT stop it. |
 | `run.sh download [--config FILE]` | In the venv of the project: `download`. It gives its options to the command before the sub-command. |
 | `run.sh test` | Installs the test dependencies in a venv and runs the tests. |
 | `prepare.sh [--dry-run] [--override FILE]` | Host: makes the host folders, copies `compose.yaml` into the deploy folder and writes `.env` beside it (section 9.1). |
@@ -366,23 +390,31 @@ If Persona DB is not reachable, the service returns the transcript. The speakers
 - `download` writes the name of the configuration file and of the models folder to the error output. Then it writes one line for each model: `<name>: downloaded` or `<name>: present`.
 - A configuration that is not valid or a failed download stops the command with exit code 1. The error output then has a line that starts with `error:`.
 
+`serve` does these steps:
+
+1. It loads the voice activity detector, then starts the worker pool. A failed load stops `serve` with exit code 1 and an `error:` line. After a SIGTERM or SIGINT during the load, it stops the worker pool and ends with exit code 0.
+2. It opens the HTTP server. A port that is in use stops `serve` with exit code 1.
+3. At SIGTERM or SIGINT, it closes the listening socket. Each new request on an open connection gets `503` `service_stopping`.
+4. It cancels each request and removes each job. A synchronous request that waits gets `503`.
+5. It waits SHUTDOWN_TIMEOUT (10 s) at most for the handlers. Then it stops the worker pool and ends with exit code 0.
+
 ### 6.2 Component interfaces
 
 | Component | Interface | Used by |
 | --- | --- | --- |
-| api | The operations of section 6.1.1 | clients |
+| api | The operations of section 6.1.1 (`main/api.py`, `main/forms.py`, `main/responses.py`) | clients |
 | transcription | Submit a request, its state and progress, its result, cancel (section 6.2.6) | api |
 | selection | The configuration and the class of a request (sections 6.1.2, 6.2.6) | transcription |
 | decoder | Audio in, a temporary file of decoded audio out (section 6.2.5) | transcription |
 | splitter | Decoded audio in, chunks out (sections 6.1.4, 6.2.5) | transcription |
 | request list | Add a request, the limits, the state of each request (section 6.2.6) | transcription, chunk scheduler |
 | chunk scheduler | The next chunk and its backend (sections 6.1.3, 6.2.6) | transcription |
-| worker pool | Start the workers, run a chunk on a worker, restart a worker, stop (section 6.2.3) | transcription, api |
+| worker pool | Start the workers, the capabilities and languages, run a chunk on a worker, restart a worker, stop (section 6.2.3) | transcription, api |
 | worker | The messages on the pipe (section 6.2.4) | worker pool |
 | merger | Chunk results in, the result of the request out (sections 6.1.4, 6.2.5) | transcription |
 | speakers | The speakers of a request (section 6.1.5) | api |
 | persona client | The calls to Persona DB (section 6.1.5) | speakers |
-| job store | Store, read and delete a job and its result | api |
+| job store | Store, read and delete a job and its result (`main/jobs.py`) | api |
 | engine provider | Load a model, transcribe a chunk (section 6.2.2) | worker |
 
 The value types and the errors of sections 6.2.2 and 6.2.3 are in the module `shared.py`. It imports no other module of the service.
@@ -405,10 +437,12 @@ The interface to one speech engine on one backend. The configuration gives the p
 | Function or property | In | Out |
 | --- | --- | --- |
 | capabilities | — | `language_detection`, `prompt`, `word_times` |
+| languages | The model folder | The language codes that the model accepts, or none for no limit |
 | load | The model folder, the backend and the folder of the compile cache | — |
 | transcribe | Audio (float32 PCM, 16 kHz, mono), the language or none, the prompt or none | A chunk result |
 
 - The capabilities do not depend on the load.
+- `languages` loads no model and imports no inference library. The whisper provider reads the keys of `lang_to_id` in `generation_config.json` of the model folder, e.g. `<|pl|>` for `pl`. Without this file or key, it gives the 100 language codes of Whisper large-v3.
 - An error of load is a failed load. An error of transcribe is a failed chunk.
 - A provider without the capability `prompt` ignores the prompt.
 - The registry gives the provider of each engine name. A configuration with an engine that has no provider stops the start of the service.
@@ -430,6 +464,7 @@ The worker pool has one worker for each configuration with a backend. A configur
 | --- | --- | --- |
 | start | — | — when each worker is ready, else `WorkerLoadError` |
 | capabilities | A configuration ID | The capabilities of section 6.2.2 |
+| languages | A configuration ID | The languages of section 6.2.2. `start` reads them after the load of each worker. |
 | run | A configuration ID, audio (float32 PCM, 16 kHz, mono), the language or none, the prompt or none | A chunk result (section 6.2.2), else `ChunkFailedError` |
 | restart | A configuration ID | — when the new worker is ready, else `WorkerLoadError` |
 | stop | — | — |
@@ -604,6 +639,7 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 | `chunks_done`, `chunks_total` | The number of chunk results, and the number of chunks or none before the split |
 | `configurations` | The ID of each configuration that gave a chunk result, in the order of the first result. The api writes it into `model` of the result. |
 | `error` | The error of a failed request, or none |
+| `transcript` | The `Transcript` of a done request, or none |
 | `result()` (`async`) | The `Transcript` (section 6.2.5). Else the error of the request, or `RequestCancelledError` after `cancel`. |
 | `cancel()` | — |
 
@@ -615,13 +651,13 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 
 | Error | Status, `code` | Cause |
 | --- | --- | --- |
-| `InvalidValueError` | `400`, `invalid_value` | An empty `model`, an unknown or empty label, `quality` with a configuration ID |
+| `InvalidValueError` | `400`, `invalid_value` | An empty `model`, an unknown or empty label, `quality` with a configuration ID, a language that the `languages` of a worker of the request do not have |
 | `ModelNotFoundError` | `404`, `model_not_found` | A `model` that is not `auto` and not a configuration, or a selected model with no worker |
 | `RequestListFullError` | `429`, `request_list_full` | A limit of the request list. The field `retry_after_s` is RETRY_AFTER (5 s). |
 | `DecodeFailedError` | `400`, `decode_failed` | `DecodeError` of the decoder |
 | `RequestChunkFailedError` | `500`, `chunk_failed` | `ChunkFailedError` of the worker pool, in the field `cause` |
 
-`RequestCancelledError` is not a `ServiceError`. Another error of a request, e.g. `WorkerPoolStoppedError`, is not a `ServiceError` either.
+`RequestCancelledError` is not a `ServiceError`. Another error of a request, e.g. `WorkerPoolStoppedError`, is not a `ServiceError` either. The api answers it with `InternalServerError` (`500`, `internal_error`). The api adds `UploadTooLargeError` (`413`), `JobNotFoundError` (`404`) and `ServiceStoppingError` (`503`).
 
 **Selection.** The module `main/selection.py`.
 
@@ -742,6 +778,8 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 - `HOME` is a `tmpfs` at `/home/gustaw_audio_service`. `/tmp` is a `tmpfs`. The temporary audio files are in a `tmpfs` at `/tmp/audio`.
 - `HOME/.cache` is a `tmpfs` too, with the process user as owner. It holds the caches of the libraries that use only `HOME`, e.g. `ze_intel_npu_cache` of the NPU driver. A restart of the container loses them.
 - Each worker sets the OpenVINO property `CACHE_DIR` to `openvino_cache/` of the cache folder. It sets `NEO_CACHE_DIR`, the compiler cache of the GPU driver, to `neo_compiler_cache/` of the cache folder, if the variable is not set. The cache folder is the parent folder of the models folder.
+- The compile cache of a Whisper model on the GPU is about the size of its weights. Thus the cache folder needs about two times the size of the models.
+- The main process writes one log line for each request to the standard output: the method, the path, the status (or `cancelled`) and the time. The line has no audio and no transcript text. The level is INFO.
 - The image holds only committed code. A restart of the container does not update the code.
 - `compose.yaml` of this project defines the container, with the restart policy `unless-stopped`. The deployment project of the host can add a `compose.override.yaml`.
 - The service downloads its models at the start, if they are not in the models folder. `run.sh download` does the same download. A failed download stops the service with an exit code that is not zero.
@@ -824,7 +862,8 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 - Not verified: `WhisperPipeline` with `word_timestamps` and `CACHE_DIR` in one construction on the target host. The test with the mark `target` checks it.
 - Not verified: the `tmpfs` at `HOME/.cache` with the bind mount of the cache folder below it.
 - A load has no time limit. A worker that does not end its load stops the start of the service.
-- Open: section 6.1.1 gives no answer for an error of a request that is not in its table, e.g. a stopped worker pool.
+- Not verified: the key `lang_to_id` in `generation_config.json` of the OpenVINO Whisper models of the configuration. Without it, the service uses the fixed list of Whisper large-v3.
+- The api holds each upload in memory until the decode, up to MAX_UPLOAD (30 MB) for each request in the request list.
 - A cancellation of the event loop during a split does not close the decoded audio of that request.
 
 ## 12. Default values
@@ -841,6 +880,9 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | PERFORMANCE_PREFERENCE_REQUEST_GRACE | 60 | s | `scheduler.performance_preference_request_grace_s` | Time after a performance request in which the GPU takes no other class |
 | DECODE_CONCURRENCY | 1 | processes | `decode.concurrency` | Maximum number of ffmpeg processes |
 | MAX_UPLOAD | 30 | MB | `decode.max_upload_mb` | Maximum size of an upload |
+| MAX_FIELD | 64 | KiB | — | Maximum size of a text field of the form |
+| FORM_OVERHEAD | 1 | MiB | — | Size of the body above MAX_UPLOAD for the other fields of the form |
+| SHUTDOWN_TIMEOUT | 10 | s | — | Maximum wait for the handlers after SIGTERM |
 | OVERLAP | 4 | s | `split.overlap_s` | Overlap of two chunks after a cut with no silence |
 | MIN_SILENCE | 0.3 | s | `split.min_silence_s` | Minimum length of a pause that the splitter can cut at |
 | VAD_DEVICE | `CPU` | — | `split.vad_device` | OpenVINO device of the voice activity detector |

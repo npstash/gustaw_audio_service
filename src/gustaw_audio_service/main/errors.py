@@ -1,8 +1,7 @@
 """The errors of a request that the api answers with the error form (DESIGN, section 6.1.1, "Errors").
 
 Each ServiceError has the HTTP status, the `type` and the `code` of the table in DESIGN. The api
-maps each one 1:1 to its answer. Other errors of a request are not ServiceError. Their answer is
-an open issue (DESIGN, section 11).
+maps each one 1:1 to its answer. The api answers each other error with InternalServerError.
 """
 from __future__ import annotations
 
@@ -32,6 +31,30 @@ class InvalidValueError(ServiceError):
     status = 400
     error_type = INVALID_REQUEST
     code = "invalid_value"
+
+
+class UploadTooLargeError(ServiceError):
+    """An upload over MAX_UPLOAD: 413 upload_too_large."""
+
+    status = 413
+    error_type = INVALID_REQUEST
+    code = "upload_too_large"
+
+    def __init__(self, limit_bytes: int) -> None:
+        super().__init__(f"the upload is larger than {limit_bytes} bytes", "file")
+        self.limit_bytes = limit_bytes
+
+
+class JobNotFoundError(ServiceError):
+    """A job ID that is not in the job store: 404 job_not_found."""
+
+    status = 404
+    error_type = INVALID_REQUEST
+    code = "job_not_found"
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(f"the job {job_id!r} does not exist")
+        self.job_id = job_id
 
 
 class ModelNotFoundError(ServiceError):
@@ -84,3 +107,26 @@ class RequestChunkFailedError(ServiceError):
 
 class RequestCancelledError(Exception):
     """The request was cancelled. It has no answer: the client closed the connection or deleted the job."""
+
+
+class InternalServerError(ServiceError):
+    """An error of a request that is not a ServiceError, e.g. WorkerPoolStoppedError: 500 internal_error."""
+
+    status = 500
+    error_type = SERVER_ERROR
+    code = "internal_error"
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(f"internal error: {type(cause).__name__}")
+        self.cause = cause
+
+
+class ServiceStoppingError(ServiceError):
+    """The service stops and accepts no request: 503 service_stopping."""
+
+    status = 503
+    error_type = SERVER_ERROR
+    code = "service_stopping"
+
+    def __init__(self) -> None:
+        super().__init__("the service stops")
