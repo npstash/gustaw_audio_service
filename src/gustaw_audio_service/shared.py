@@ -1,4 +1,4 @@
-"""The value types and the errors that the main process and the worker share.
+"""The value types, the errors and the openvino import guard that the main process and the worker share.
 
 This module imports no other module of the package. Each component can import it without an
 import cycle. DESIGN, sections 6.2.2 and 6.2.3, defines the types.
@@ -6,6 +6,11 @@ import cycle. DESIGN, sections 6.2.2 and 6.2.3, defines the types.
 from __future__ import annotations
 
 import enum
+import importlib.abc
+import importlib.machinery
+import sys
+import types
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy
@@ -31,6 +36,33 @@ def check_audio(audio: object) -> None:
 def audio_duration(audio: Audio) -> float:
     """Return the length of the audio in seconds."""
     return float(audio.size) / SAMPLE_RATE
+
+
+# The model conversion tool of openvino. The import of openvino imports it, and it then sends
+# telemetry from a process that multiprocessing makes with fork.
+OPENVINO_CONVERSION_MODULE: str = "openvino.tools.ovc"
+
+
+class _BlockConversionTool(importlib.abc.MetaPathFinder):
+    """Make the import of OPENVINO_CONVERSION_MODULE and of its submodules fail."""
+
+    def find_spec(
+        self, fullname: str, path: Sequence[str] | None, target: types.ModuleType | None = None
+    ) -> importlib.machinery.ModuleSpec | None:
+        if fullname == OPENVINO_CONVERSION_MODULE or fullname.startswith(OPENVINO_CONVERSION_MODULE + "."):
+            raise ModuleNotFoundError(f"the service blocks {fullname}", name=fullname)
+        return None
+
+
+def block_openvino_telemetry() -> None:
+    """Prevent the import of the model conversion tool of openvino, and with it the telemetry.
+
+    Call this function before the first import of openvino or openvino_genai. The import of
+    openvino then ignores the missing tool. The service does not convert models. A second call
+    has no effect.
+    """
+    if not any(isinstance(finder, _BlockConversionTool) for finder in sys.meta_path):
+        sys.meta_path.insert(0, _BlockConversionTool())
 
 
 @dataclass(frozen=True)

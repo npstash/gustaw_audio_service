@@ -79,3 +79,13 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261130-10 Opus-5.5 8bf8b391cd29 The OpenVINO compile cache and the compiler cache of the GPU driver are subfolders of the cache folder; HOME/.cache is a tmpfs, and the NPU driver cache in it is lost at a restart
 - 20261130-11 Opus-5.5 8bf8b391cd29 The whisper provider removes the white space around each text, limits the times to the chunk and gives one segment for a result with no segments
 - 20261130-12 Opus-5.5 8bf8b391cd29 A cancelled call of start or restart lets its load finish; stop kills each worker that loads a model or runs a chunk, and each pending call raises WorkerPoolStoppedError
+- 20261130-13 Opus-5.5 bb90205c81e7 The voice activity detector runs one time over the full audio of a request that is longer than the maximum chunk length, in a thread of the main process
+- 20261130-14 Opus-5.5 bb90205c81e7 A frame is speech from a speech probability of 0.5 until a probability below 0.35, the defaults of get_speech_timestamps of silero-vad; each other frame is a pause
+- 20261130-15 Opus-5.5 bb90205c81e7 A silence that lies partly in the window of a cut counts with its part in the window, and the cut is at the middle of that part
+- 20261130-16 Opus-5.5 bb90205c81e7 The decoder writes an upload for ffmpeg into a temporary input file in the temporary audio folder; DECODE_CONCURRENCY limits only ffmpeg, not the WAV fast path
+- 20261130-17 Opus-5.5 bb90205c81e7 An upload with no audio samples gets 400 decode_failed
+- 20261130-18 Opus-5.5 bb90205c81e7 A match after an overlap needs the word times of both chunks; without the word times of the second chunk the merge joins at the start of the overlap; only without the word times of the first chunk it keeps both texts with a warning
+- 20261130-19 Opus-5.5 bb90205c81e7 The text of a result is the texts of its segments separated by one space; a tie of the language goes to the first language in the audio
+- 20261130-20 Opus-5.5 bb90205c81e7 VAD_DEVICE is CPU: the Silero VAD v6.2 model compiles only on the CPU plugin; the GPU and NPU plugins reject it
+- 20261130-21 Opus-5.5 bb90205c81e7 The service blocks the import of openvino.tools.ovc before it imports openvino or openvino_genai: the import of openvino otherwise sends telemetry from a forked child process
+- 20261130-22 Opus-5.5 bb90205c81e7 A WAV with no samples in its data chunk goes to ffmpeg, not to the fast path

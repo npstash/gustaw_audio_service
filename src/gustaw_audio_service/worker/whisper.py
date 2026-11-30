@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
-from gustaw_audio_service.shared import Audio, Capabilities, ChunkResult, Segment, Word, audio_duration
+from gustaw_audio_service.shared import Audio, Capabilities, ChunkResult, Segment, Word, audio_duration, block_openvino_telemetry
 from gustaw_audio_service.worker.engine import EngineProvider
 
 # The OpenVINO property of the folder of the compile cache.
@@ -139,6 +139,8 @@ class WhisperProvider(EngineProvider):
 
     def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
         # Import here: the import of openvino_genai is slow, and the main process does not need it.
+        # Block the telemetry of openvino first: it forks the worker and sends data.
+        block_openvino_telemetry()
         import openvino_genai
 
         # word_timestamps must be on at the construction, else generate gives no word times.

@@ -2,13 +2,13 @@
 
 The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
-Status: the project files, the image, the model download, the worker process, the worker pool and the engine provider `whisper`. The service does not run yet: `serve` downloads the models, then stops with an error.
+Status: the project files, the image, the model download, the worker process, the worker pool, the engine provider `whisper`, and the decode, the split and the merge. The service does not run yet: `serve` downloads the models, then stops with an error.
 
 ## Commands
 
 | Command | Description |
 | --- | --- |
-| `./run.sh test [pytest args]` | Make the venv in `.venv/`, install the dev requirements and run the tests. The tests with the mark `target` do not run. On the target host, `-m target` selects them. |
+| `./run.sh test [pytest args]` | Make the venv in `.venv/`, install the dev requirements and run the tests. The tests with the mark `target` do not run. On the target host, `-m target` selects them. `-m target_ffmpeg` selects the tests that need ffmpeg on the PATH. `-m target_vad_model` selects the tests that need the downloaded model `silero-vad`. |
 | `./run.sh download [--config FILE]` | Make the venv and download the models into the models folder. |
 | `python -m gustaw_audio_service [--config FILE] download` | Download the models into the models folder. |
 | `python -m gustaw_audio_service [--config FILE] serve` | Download the models, then start the service. |
@@ -39,6 +39,10 @@ The environment variable `GUSTAW_AUDIO_SERVICE_MODELS_DIR` sets the models folde
 Each model goes into a folder with the name of its key in `models`. After a complete download, the file `.revision` in that folder holds the commit ID. The download skips a model with the same commit ID in this file. If a download fails, the command stops with exit code 1.
 
 If `HF_HOME` is not set, `run.sh download` sets it to `.local_assets/huggingface/`. In the image, `HF_HOME` is `/home/gustaw_audio_service/.cache/gustaw_audio_service/huggingface`.
+
+## Temporary audio folder
+
+The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the decoded audio of each request. On a development host, the default is `.local_assets/audio/` of the project. In the image, the value is `/tmp/audio`, a tmpfs.
 
 ## Image
 
@@ -84,6 +88,13 @@ If `HF_HOME` is not set, `run.sh download` sets it to `.local_assets/huggingface
 | `src/gustaw_audio_service/main/` | The main process. |
 | `src/gustaw_audio_service/main/worker_pool.py` | The interface of the worker pool. |
 | `src/gustaw_audio_service/main/process_pool.py` | The worker pool with one worker process for each configuration with a backend. |
+| `src/gustaw_audio_service/main/chunks.py` | The chunk of a request and the kind of its cut. |
+| `src/gustaw_audio_service/main/decoder.py` | The interface of the decoder, the decoded audio of a request and the temporary audio folder. |
+| `src/gustaw_audio_service/main/ffmpeg_decoder.py` | The decoder with ffmpeg and the WAV fast path. |
+| `src/gustaw_audio_service/main/vad.py` | The interface of the voice activity detector and the silences of its output. |
+| `src/gustaw_audio_service/main/openvino_vad.py` | The voice activity detector Silero VAD with OpenVINO. |
+| `src/gustaw_audio_service/main/splitter.py` | The splitter: the cuts of the audio into chunks. |
+| `src/gustaw_audio_service/main/merger.py` | The merger: the transcript from the chunk results. |
 | `src/gustaw_audio_service/worker/` | The worker process. |
 | `src/gustaw_audio_service/worker/engine.py` | The interface of an engine provider. |
 | `src/gustaw_audio_service/worker/registry.py` | The engine providers by engine name. |
@@ -91,6 +102,8 @@ If `HF_HOME` is not set, `run.sh download` sets it to `.local_assets/huggingface
 | `src/gustaw_audio_service/worker/messages.py` | The messages on the pipe. |
 | `src/gustaw_audio_service/worker/process.py` | The worker loop and the compile caches. |
 | `tests/fake_engine.py` | The fake engine provider of the tests. |
+| `tests/fake_ffmpeg.py` | The fake ffmpeg command of the tests. |
+| `tests/fake_vad.py` | The fake voice activity detector of the tests. |
 | `Dockerfile` | The image. |
 | `compose.yaml` | The container. |
 | `prepare.sh`, `update.sh` | The deployment on a host. |

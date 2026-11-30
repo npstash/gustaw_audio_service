@@ -292,15 +292,17 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 - At most DECODE_CONCURRENCY (1) ffmpeg processes run at a time.
 - The decoded audio goes to a temporary file: raw float32 little-endian PCM, 16 kHz, mono. The service deletes the file when the request ends.
 - A WAV upload with 16 kHz mono 16-bit PCM skips ffmpeg. The main process changes its samples to the same file format.
-- If ffmpeg cannot read the upload, the request gets `400` with the code `decode_failed`.
+- If ffmpeg cannot read the upload, the request gets `400` with the code `decode_failed`. An upload with no audio samples gets the same answer.
 - A request enters the request list at once. Its chunks are ready for the scheduler after the decode.
 
 **Split.** The maximum chunk length is `max_chunk_s` of the configuration.
 
 - Audio that is not longer than the maximum is one chunk. The splitter runs no voice activity detector on it.
-- The voice activity detector is Silero VAD v6.2 in the if-less ONNX format (opset 18). OpenVINO runs it in the main process on the device VAD_DEVICE (`CPU`).
+- The voice activity detector is Silero VAD v6.2 in the if-less ONNX format (opset 18). OpenVINO runs it in the main process on the device VAD_DEVICE (`CPU`). The model compiles only on the CPU plugin: the GPU and NPU plugins of the target host reject it.
 - A silence is a pause of MIN_SILENCE (0.3 s) or longer.
 - The window of a cut starts at the middle of the maximum chunk length and ends at the maximum. The splitter selects the last silence in the window. It cuts at the middle of that silence.
+  - A silence that lies partly in the window counts with its part in the window. The cut is at the middle of that part.
+  - The window of a chunk after a cut with an overlap starts at the start of that chunk, with its overlap.
 - If there is no silence in the window, the splitter cuts at the maximum length. The next chunk then starts OVERLAP (4 s) before the cut.
 
 **Merge.** The merger puts the chunk results in the order of the audio. All times of the result are from the start of the audio.
@@ -313,8 +315,10 @@ Result of the rules: a voice command waits for at most one chunk of another requ
   - It removes or shortens the segments of the second chunk before the join.
 - With no match, it joins at the start of the overlap by the word times.
 - With no match and no word times, it keeps both texts and adds a warning.
+- A match needs the word times of both chunks. Without the word times of the second chunk, the merger joins at the start of the overlap. Only without the word times of the first chunk does it keep both texts.
+- The text of the result is the texts of its segments, separated by one space.
 
-**Language.** Each chunk detects its own language. Each segment carries the language of its chunk. The language of the result is the language with the most audio. The count uses the length of each chunk with no overlap.
+**Language.** Each chunk detects its own language. Each segment carries the language of its chunk. The language of the result is the language with the most audio. The count uses the length of each chunk with no overlap. If two languages have the same amount of audio, the first one in the audio wins.
 
 #### 6.1.5 Speakers
 
@@ -351,13 +355,13 @@ If Persona DB is not reachable, the service returns the transcript. The speakers
 | --- | --- | --- |
 | api | The operations of section 6.1.1 | clients |
 | selection | The configuration and the class of a request (section 6.1.2) | api |
-| decoder | Audio in, a temporary file of decoded audio out | api |
-| splitter | Decoded audio in, chunks out (section 6.1.4) | request list |
+| decoder | Audio in, a temporary file of decoded audio out (section 6.2.5) | api |
+| splitter | Decoded audio in, chunks out (sections 6.1.4, 6.2.5) | request list |
 | request list | Add a request, the limits, the state of each request | api, chunk scheduler |
 | chunk scheduler | The next chunk and its backend (section 6.1.3) | worker pool |
 | worker pool | Start the workers, run a chunk on a worker, restart a worker, stop (section 6.2.3) | chunk scheduler, api |
 | worker | The messages on the pipe (section 6.2.4) | worker pool |
-| merger | Chunk results in, the result of the request out (section 6.1.4) | request list |
+| merger | Chunk results in, the result of the request out (sections 6.1.4, 6.2.5) | request list |
 | speakers | The speakers of a request (section 6.1.5) | api |
 | persona client | The calls to Persona DB (section 6.1.5) | speakers |
 | job store | Store, read and delete a job and its result | api |
@@ -457,6 +461,105 @@ The worker process holds one engine provider. The messages on the pipe are datac
 4. At `Shutdown` or a closed pipe, it ends with the exit code 0. Another object on the pipe ends it with the exit code 2.
 
 The worker ignores SIGINT: the main process stops the workers.
+
+#### 6.2.5 Decoder, splitter and merger
+
+The interfaces are abstract classes in the modules `main/decoder.py`, `main/splitter.py`, `main/merger.py` and `main/vad.py`. The functions with `async` are coroutines of the event loop of the main process. They do not block the loop.
+
+**Decoder.** `FfmpegDecoder` implements it.
+
+| Function | In | Out |
+| --- | --- | --- |
+| `decode` (`async`) | The upload as bytes | `DecodedAudio`, else `DecodeError` |
+
+- The decoder writes the decoded audio into the temporary audio folder (section 9.1).
+- A WAV with 16 kHz mono 16-bit PCM and no compression goes through the fast path in a thread. Each other upload goes through ffmpeg.
+- A WAV with no samples in its data chunk also goes through ffmpeg. A recorder that writes a stream can give the data size 0, and ffmpeg then reads to the end of the file.
+- For ffmpeg, the decoder first writes the upload into a temporary input file in the same folder. ffmpeg decodes the first audio stream. It mixes the channels to their mean. The decoder deletes the input file after ffmpeg.
+- DECODE_CONCURRENCY (1) limits only the ffmpeg processes. The fast path does not wait for them.
+- A cancelled call kills ffmpeg and deletes the files of the call.
+- `DecodeError` has the field `detail`: the exit code and the end of the error output of ffmpeg, or "no audio samples". The api answers `400` `decode_failed`.
+- Other errors, e.g. no ffmpeg program, are not `DecodeError`.
+
+`DecodedAudio` owns the temporary file of one request.
+
+| Function or property | Out |
+| --- | --- |
+| `path`, `sample_count`, `duration_s` | The file, the number of samples, the length in seconds |
+| `samples()` | All samples as a read-only array that maps the file |
+| `read(chunk)` | A copy of the samples of the chunk, for the worker pool |
+| `close()` | Deletes the file. A second call has no effect. |
+
+The owner of the request calls `close` when the request ends: after the merge, a failure or a cancellation. `DecodedAudio` is also a context manager that calls `close`. `samples` and `read` raise `ValueError` after `close`.
+
+**Splitter.** `VadSplitter` implements it, with a voice activity detector, OVERLAP (4 s) and MIN_SILENCE (0.3 s).
+
+| Function | In | Out |
+| --- | --- | --- |
+| `split` (`async`) | `DecodedAudio`, `max_chunk_s` of the configuration | The chunks in the order of the audio |
+
+- The caller does not close the audio before `split` returns.
+- Audio longer than the maximum goes through the voice activity detector one time, in a thread. Then the splitter finds the silences and plans the cuts (section 6.1.4).
+- The overlap must be shorter than half of the maximum chunk length. Else `split` raises `ValueError`, also for audio that is not longer than the maximum.
+
+A `Chunk` has these fields. The positions are sample indices from the start of the audio.
+
+| Field | Description |
+| --- | --- |
+| `index` | The position of the chunk in the audio, from 0 |
+| `start`, `end` | The first sample, and the sample after the last one |
+| `overlap` | The number of samples at the start that the chunk before also has. It is 0, except after a cut of the kind `overlap`. |
+| `cut_before` | `none` (the first chunk), `silence` or `overlap` |
+
+The properties `start_s`, `end_s`, `overlap_s` and `duration_s` give the same values in seconds.
+
+**Voice activity detector.** The interface has one function. `OpenVinoVad` implements it with the model `silero-vad`. The tests use a fake.
+
+| Function | In | Out |
+| --- | --- | --- |
+| `speech_probabilities` | Audio (float32 PCM, 16 kHz, mono) | One speech probability for each frame of VAD_FRAME (512 samples) |
+
+- The call blocks. Two calls can run at the same time: each call has its own infer request and its own state.
+- The frame handling follows `OnnxWrapper` of silero-vad v6.2.3. Each input has VAD_CONTEXT (64 samples) of the frame before, then VAD_FRAME new samples. The first frame has zeros before it.
+- The state goes from each frame to the next. The last frame is padded with zeros.
+- The ports of the model are `input` ([1, 576] float32), `state` ([2, 1, 128] float32) and `sr` (int64, 16000). The outputs are `output` (the probability) and `stateN` (the new state). The model has dynamic shapes, and the detector uses no reshape.
+- `load` compiles the model on VAD_DEVICE (`CPU`). The first call loads it if `load` did not run. The module imports `openvino` only in `load`.
+- Before each import of `openvino` or `openvino_genai`, the service blocks the import of `openvino.tools.ovc`. That module sends telemetry from a child process that `multiprocessing` makes with `fork`. The service does not convert models.
+
+The splitter finds the silences with a hysteresis of the defaults of `get_speech_timestamps` of silero-vad v6.2.3:
+
+- A frame with VAD_SPEECH_THRESHOLD (0.5) or more starts speech. A frame below VAD_SILENCE_THRESHOLD (0.35) ends it. A frame between the two values keeps the state of the frame before.
+- Each frame that is not speech is a pause, also the frames before the first speech.
+- A pause of MIN_SILENCE (0.3 s) or longer is a silence. The last silence ends at the last sample.
+
+**Merger.** `OverlapMerger` implements it, with MERGE_MIN_MATCH_WORDS (2).
+
+| Function | In | Out |
+| --- | --- | --- |
+| `merge` | Each chunk of the request with its chunk result (section 6.2.2), in any order | `Transcript`, else `ValueError` if a chunk is missing |
+
+- The merger joins at a time. Before the join, it keeps the words and the segments of the first chunk that start before the join. After the join, it keeps the words and the segments of the second chunk that start at the join or later.
+- A segment across the join gets the end or the start of the join. Its text is the words that it keeps.
+- A chunk result with a text and no segments gives one segment for the full chunk.
+
+`Transcript` has these fields. All times are in seconds from the start of the audio.
+
+| Field | Description |
+| --- | --- |
+| `text` | The texts of the segments, separated by one space |
+| `language` | The language with the most audio, or none |
+| `duration_s` | The end of the last chunk |
+| `segments` | Each segment has `start`, `end`, `text` and `language` |
+| `words` | Each word has `start`, `end` and `word`; none if a chunk has no word times. Only for the service. |
+| `warnings` | Each warning has `code` and `message`. The code `overlap_text_kept`: the text of an overlap can be in the result two times. |
+
+**Use by the request owner.** The request list or the api does these steps for each request:
+
+1. `decode` the upload. `DecodeError` gives `400` `decode_failed`.
+2. `split` the audio with `max_chunk_s` of the configuration.
+3. For each chunk, `read` its audio and give it to `run` of the worker pool (section 6.2.3).
+4. `merge` the chunk results.
+5. `close` the audio in each case.
 
 ## 7. Key flows
 
@@ -562,6 +665,12 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 
 The cache folder holds no data for a backup. The service downloads the models again into an empty cache folder.
 
+**Temporary audio folder.** The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the temporary audio files.
+
+- In the image, it is `/tmp/audio`, a `tmpfs`.
+- On a development host, the default is `.local_assets/audio/` of the project.
+- The decoder makes the folder if it does not exist.
+
 **Models folder.** The environment variable `GUSTAW_AUDIO_SERVICE_MODELS_DIR` sets the models folder.
 
 - In the image, it is `models/` of the cache folder. `HF_HOME` is `huggingface/` of the cache folder.
@@ -613,13 +722,15 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 ## 11. Open issues
 
 - **MISSING:** the real speaker provider, and how the scheduler plans its work on the GPU or the NPU.
-- Not measured: Silero VAD on the CPU, the GPU and the NPU of the target host. The measurement decides VAD_DEVICE. A GPU or NPU device runs outside the slots of the scheduler.
+- Not measured: the hysteresis of the voice activity detector with noise.
+- The decoder holds the upload and, on the WAV fast path, its samples in memory during the decode.
+- A cancelled `split` does not stop the voice activity detector. Its thread runs to the end of the audio.
 - Whisper large-v3 returned Croatian and wrong text for one 5.6 s Polish clip. Whisper turbo was correct.
 - Not measured: the error rate of Parakeet for Polish on a large set.
 - Not measured: Whisper and Parakeet with noise or silence.
 - Not measured: the merge after a cut with an overlap.
 - Not measured: the power use of the NPU against the GPU.
-- Not verified: the NPU driver with the Level Zero loader `libze1` of the distribution. Check it at step 7a, with the first model on the NPU.
+- Not verified: the NPU driver with the Level Zero loader `libze1` of the distribution for a speech model. A simple model runs on the NPU with this loader. Check it at step 7a, with Parakeet on the NPU.
 - Not verified: `WhisperPipeline` with `word_timestamps` and `CACHE_DIR` in one construction on the target host. The test with the mark `target` checks it.
 - Not verified: the `tmpfs` at `HOME/.cache` with the bind mount of the cache folder below it.
 - A load has no time limit. A worker that does not end its load stops the start of the service.
@@ -641,6 +752,10 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | OVERLAP | 4 | s | `split.overlap_s` | Overlap of two chunks after a cut with no silence |
 | MIN_SILENCE | 0.3 | s | `split.min_silence_s` | Minimum length of a pause that the splitter can cut at |
 | VAD_DEVICE | `CPU` | — | `split.vad_device` | OpenVINO device of the voice activity detector |
+| VAD_FRAME | 512 | samples | — | New samples in each frame of the voice activity detector |
+| VAD_CONTEXT | 64 | samples | — | Samples of the frame before in front of each frame of the voice activity detector |
+| VAD_SPEECH_THRESHOLD | 0.5 | — | — | Speech probability that starts speech |
+| VAD_SILENCE_THRESHOLD | 0.35 | — | — | Speech probability below which speech ends |
 | MERGE_MIN_MATCH_WORDS | 2 | words | `merge.min_match_words` | Minimum number of matching words for a join after an overlap |
 | CHUNK_TIMEOUT | 300 | s | `workers.chunk_timeout_s` | Maximum time of a worker for one chunk |
 | WORKER_STOP_GRACE | 5 | s | — | Time for a worker to end after `Shutdown`, and again after SIGTERM |

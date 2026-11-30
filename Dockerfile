@@ -19,6 +19,7 @@ ARG NPU_DRIVER_SHA256=83685e6d92f4db1ca65e442846d487c7feb1335634b33994292ceb38f9
 
 # compose.yaml sets the user of the process and its HOME, a tmpfs. The cache folder below HOME is a host folder:
 # it holds the models, the files of the Hugging Face client and the compile caches of OpenVINO.
+# The temporary audio files are in the tmpfs /tmp/audio of compose.yaml.
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -26,7 +27,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     PATH=/opt/venv/bin:$PATH \
     GUSTAW_AUDIO_SERVICE_MODELS_DIR=/home/gustaw_audio_service/.cache/gustaw_audio_service/models \
-    HF_HOME=/home/gustaw_audio_service/.cache/gustaw_audio_service/huggingface
+    HF_HOME=/home/gustaw_audio_service/.cache/gustaw_audio_service/huggingface \
+    GUSTAW_AUDIO_SERVICE_AUDIO_DIR=/tmp/audio
 
 # Python 3.14, ffmpeg, and the GPU compute runtime (OpenCL and Level Zero) of the distribution.
 # libze1 is the Level Zero loader of the distribution. libtbb12 is a dependency of the NPU compiler.
