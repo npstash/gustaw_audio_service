@@ -109,3 +109,4 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261130-40 Opus-5.5 cf7033131bf2 The main process writes one log line for each request to the standard output with the method, the path, the status and the time, and with no audio and no transcript text
 - 20261130-41 Opus-5.5 cf7033131bf2 A SIGTERM or SIGINT during the load stops the service after the load with exit code 0, and the HTTP server does not open
 - 20261130-42 Opus-5.5 8bf22a3b9f15 The container gives the stop 30 s before Docker kills the process
+- 20261130-43 Opus-5.5 ad115daaf0cd The image declares the commit argument after the install layers, so that a new commit reuses the layers of the packages

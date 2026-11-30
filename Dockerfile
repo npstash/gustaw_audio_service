@@ -10,7 +10,6 @@ ARG BASE_IMAGE
 LABEL gustaw.base.image=${BASE_IMAGE}
 
 ARG APT_SNAPSHOT=20261128T000000Z
-ARG COMMIT=unknown
 
 # The user-space NPU driver: a pinned release of github.com/intel/linux-npu-driver for Ubuntu 26.04.
 ARG NPU_DRIVER_VERSION=1.38.0
@@ -61,6 +60,8 @@ COPY . /opt/gustaw_audio_service
 WORKDIR /opt/gustaw_audio_service
 RUN pip install -r requirements.txt
 
+# Declared here, not at the top: each RUN after an ARG depends on its value, and a new commit would rebuild each layer.
+ARG COMMIT=unknown
 ENV GUSTAW_AUDIO_SERVICE_COMMIT=${COMMIT}
 ENTRYPOINT ["python", "-m", "gustaw_audio_service"]
 CMD ["serve"]
