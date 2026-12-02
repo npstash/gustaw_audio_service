@@ -112,3 +112,15 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261130-43 Opus-5.5 ad115daaf0cd The image declares the commit argument after the install layers, so that a new commit reuses the layers of the packages
 - 20261130-44 Opus-5.5 e05073c3eec3 apt in the image retries each download 10 times, because the snapshot server can fail to deliver an index file
 - 20261130-45 Nestor d6c36f133f74 The grace time starts only after a performance request with at least one chunk that started; a performance request that ends with no chunk that started, e.g. after a failure of its decode or its split or a cancellation before its first chunk, starts no grace time; this adds an exception to 20261118-12
+- 20261201-01 Nestor 261cfaa67833 The parakeet provider uses the fp32 ONNX export of istupakov/parakeet-tdt-0.6b-v3-onnx; OpenVINO reads the ONNX files at the load, and the service converts no model
+- 20261201-02 Nestor 261cfaa67833 The parakeet provider computes the mel features of the NeMo preprocessor with NumPy on one CPU thread
+- 20261201-03 Nestor 261cfaa67833 A test compares the NumPy features with a committed reference of nemo128.onnx; onnxruntime makes the reference outside the image and is no dependency of the service
+- 20261201-04 Nestor 261cfaa67833 The Parakeet encoder has one static input window on the GPU and on the NPU; the provider pads the features with zeros and gives the true length
+- 20261201-05 Nestor 261cfaa67833 The Parakeet decoder with the joint network runs on the backend of the encoder
+- 20261201-06 Nestor 261cfaa67833 The end of a Parakeet word is the frame of its last token plus the TDT duration of that token, at least one frame
+- 20261201-07 Nestor 261cfaa67833 The parakeet provider makes one segment for each sentence: a segment ends after a word that ends with a period, a question mark or an exclamation mark, and at the end of the chunk
+- 20261201-08 Nestor 261cfaa67833 The parakeet provider accepts the fixed list of the 25 languages of Parakeet TDT 0.6b v3; a request language only labels the result
+- 20261201-09 Nestor 261cfaa67833 The default configuration file holds parakeet-gpu, parakeet-npu and parakeet with no backend; the default engine stays whisper
+- 20261202-01 Nestor 261cfaa67833 The maximum chunk length is 30 s for Whisper and for Parakeet, and the Parakeet window is 30 s; max_chunk_s stays a key of each configuration; this replaces the 32 s of 20261115-15 and 20261115-16
+- 20261202-02 Nestor 261cfaa67833 A parakeet configuration with a max_chunk_s above the Parakeet window stops the start of the service
+- 20261202-03 Opus-5.5 261cfaa67833 The NumPy features use a symmetric Hann window and a reflection of 256 samples at each end, as nemo128.onnx does

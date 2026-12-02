@@ -121,7 +121,13 @@ flowchart TD
     - It limits each time to the chunk. A segment with an end before its start ends at the end of the chunk.
     - A result with no segments gives one segment for the full chunk, if its text is not empty.
     - The language of the chunk result is the detected language, else the request language.
-  - **parakeet:** Parakeet TDT 0.6b v3 with OpenVINO. The feature step uses one CPU thread. The provider builds the word times from the token times.
+  - **parakeet:** Parakeet TDT 0.6b v3 with OpenVINO. The model is the fp32 ONNX export of `istupakov/parakeet-tdt-0.6b-v3-onnx`: an encoder, a decoder with the joint network, and the vocabulary. OpenVINO reads the ONNX files at the load. The service converts no model.
+    - **Features.** The provider computes the 128 mel features of the NeMo preprocessor with NumPy, on one CPU thread: pre-emphasis 0.97, a reflection of 256 samples at each end of the chunk (a chunk of one sample gets copies of that sample), a symmetric Hann window of 400 samples in an FFT of 512, a step of 160 samples, a Slaney mel filterbank, the log with the guard 2⁻²⁴, and a normalization of each feature over the frames of the chunk. Thus a chunk of N samples has N // 160 + 1 frames.
+    - **Encoder.** The encoder has one static input of PARAKEET_WINDOW (30 s), 3001 frames, on the GPU and on the NPU. The provider pads the features of a chunk with zeros and gives the true frame count. A chunk with more than 3001 frames is a failed chunk. One encoder frame is PARAKEET_FRAME (80 ms) of audio.
+    - **Decoder.** The decoder with the joint network runs on the backend of the encoder. The provider runs the greedy decode of the token-and-duration transducer (TDT): for each step, the joint network gives a token or blank and a duration of 0 to 4 encoder frames. The provider keeps each token with its frame. At most PARAKEET_MAX_SYMBOLS (10) tokens follow each other with no duration.
+    - **Words.** A word starts at a token that starts with `▁`. Its start is the frame of its first token. Its end is the frame of its last token plus the duration of that token, at least one frame. The provider limits each time to the chunk.
+    - **Segments.** A segment ends after a word that ends with `.`, `?` or `!`, and at the end of the chunk. Its start and its end are the times of its first and its last word. Its text is its words, separated by one space.
+    - **Language.** The model detects no language. The language of the chunk result is the request language, else none. The provider ignores the prompt.
 
 ## 6. Interfaces
 
@@ -255,9 +261,9 @@ Default set:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `whisper-turbo-gpu` | whisper | large-v3-turbo | GPU | fast | 30 s | yes | yes |
 | `whisper-large-v3-gpu` | whisper | large-v3 | GPU | accurate | 30 s | yes | yes |
-| `parakeet-gpu` | parakeet | tdt-0.6b-v3 | GPU | fast | 32 s | no | no |
-| `parakeet-npu` | parakeet | tdt-0.6b-v3 | NPU | fast | 32 s | no | no |
-| `parakeet` | parakeet | tdt-0.6b-v3 | — | fast | 32 s | no | no |
+| `parakeet-gpu` | parakeet | tdt-0.6b-v3 | GPU | fast | 30 s | no | no |
+| `parakeet-npu` | parakeet | tdt-0.6b-v3 | NPU | fast | 30 s | no | no |
+| `parakeet` | parakeet | tdt-0.6b-v3 | — | fast | 30 s | no | no |
 
 Each configuration has word times. Each configuration with a backend is one worker, and all workers load at the start of the service. A configuration with no backend loads nothing. It uses the workers of the same engine and model.
 
@@ -445,6 +451,7 @@ The interface to one speech engine on one backend. The configuration gives the p
 
 - The capabilities do not depend on the load.
 - `languages` loads no model and imports no inference library. The whisper provider reads the keys of `lang_to_id` in `generation_config.json` of the model folder, e.g. `<|pl|>` for `pl`. Without this file or key, it gives the 100 language codes of Whisper large-v3.
+- The parakeet provider gives the fixed list of the 25 languages of Parakeet TDT 0.6b v3: `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv`, `uk`. A request language only labels the result.
 - An error of load is a failed load. An error of transcribe is a failed chunk.
 - A provider without the capability `prompt` ignores the prompt.
 - The registry gives the provider of each engine name. A configuration with an engine that has no provider stops the start of the service.
@@ -746,7 +753,7 @@ The service uses the first file of this list. The selected file replaces the def
 2. `gustaw_audio_service/config.yaml` in the configuration folder of the user, if it exists. The configuration folder is `XDG_CONFIG_HOME`, else `HOME/.config`. The service ignores a value that is not an absolute path.
 3. `config/config.yaml` of the project.
 
-A key that is not known, a missing key or a value of the wrong type stops the service.
+A key that is not known, a missing key or a value of the wrong type stops the service. A parakeet configuration with a `max_chunk_s` above PARAKEET_WINDOW (30 s) also stops the service.
 
 | Key | Content |
 | --- | --- |
@@ -860,7 +867,7 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 - Not measured: Whisper and Parakeet with noise or silence.
 - Not measured: the merge after a cut with an overlap.
 - Not measured: the power use of the NPU against the GPU.
-- Not verified: the NPU driver with the Level Zero loader `libze1` of the distribution for a speech model. A simple model runs on the NPU with this loader. Check it at step 7a, with Parakeet on the NPU.
+- Not measured: the accuracy of the fp32 Parakeet model on the NPU against the GPU on a large set. Two clips gave the same text and the same word times.
 - Not verified: `WhisperPipeline` with `word_timestamps` and `CACHE_DIR` in one construction on the target host. The test with the mark `target` checks it.
 - Not verified: the `tmpfs` at `HOME/.cache` with the bind mount of the cache folder below it.
 - A load has no time limit. A worker that does not end its load stops the start of the service.
@@ -895,6 +902,9 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | VAD_SILENCE_THRESHOLD | 0.35 | — | — | Speech probability below which speech ends |
 | MERGE_MIN_MATCH_WORDS | 2 | words | `merge.min_match_words` | Minimum number of matching words for a join after an overlap |
 | CHUNK_TIMEOUT | 300 | s | `workers.chunk_timeout_s` | Maximum time of a worker for one chunk |
+| PARAKEET_WINDOW | 30 | s | — | Static input length of the Parakeet encoder on each backend |
+| PARAKEET_FRAME | 80 | ms | — | Audio of one encoder frame of Parakeet |
+| PARAKEET_MAX_SYMBOLS | 10 | tokens | — | Maximum number of tokens with no duration after each other in the Parakeet decode |
 | WORKER_STOP_GRACE | 5 | s | — | Time for a worker to end after `Shutdown`, and again after SIGTERM |
 | JOB_RESULT_TTL | 3600 | s | `jobs.result_ttl_s` | Time that the result of a job stays |
 | SPEAKER_PROVIDER | `none` | — | `speakers.provider` | Speaker provider |

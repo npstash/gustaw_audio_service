@@ -16,6 +16,8 @@ from pathlib import Path
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from gustaw_audio_service.shared import PARAKEET_WINDOW_S
+
 PROJECT_DIR: Path = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH: Path = PROJECT_DIR / "config" / "config.yaml"
 # The configuration folder of the service below the configuration folder of the user, and the file in it.
@@ -243,6 +245,12 @@ def _configuration(config_id: str, section: _Section) -> EngineConfig:
         max_chunk_s=section.number("max_chunk_s"),
     )
     section.close()
+    # The parakeet encoder has a static input of PARAKEET_WINDOW_S. A longer chunk cannot run.
+    if engine == "parakeet" and result.max_chunk_s > PARAKEET_WINDOW_S:
+        raise ConfigError(
+            f"configurations.{config_id}.max_chunk_s: {result.max_chunk_s:g} is more than the "
+            f"parakeet window of {PARAKEET_WINDOW_S:g} s"
+        )
     return result
 
 

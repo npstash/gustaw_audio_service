@@ -33,8 +33,10 @@ class FailingPool(FakeWorkerPool):
 
 
 def _config() -> Config:
-    # Port 0: the system selects a free port.
-    return dataclasses.replace(load_config(), server=ServerConfig(host="127.0.0.1", port=0))
+    # Port 0: the system selects a free port. The fake worker pool has only the Whisper workers.
+    base = load_config()
+    whisper = {key: item for key, item in base.configurations.items() if item.engine == "whisper"}
+    return dataclasses.replace(base, server=ServerConfig(host="127.0.0.1", port=0), configurations=whisper)
 
 
 def _components(tmp_path: Path, pool: FakeWorkerPool, loads: list[str], fail_vad: bool = False) -> Components:

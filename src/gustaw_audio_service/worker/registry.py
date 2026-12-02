@@ -4,11 +4,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from gustaw_audio_service.worker.engine import EngineFactory
+from gustaw_audio_service.worker.parakeet import ParakeetProvider
 from gustaw_audio_service.worker.whisper import WhisperProvider
 
 # Add a provider here with its engine name of config.ENGINES.
 ENGINE_PROVIDERS: Mapping[str, EngineFactory] = {
     "whisper": WhisperProvider,
+    "parakeet": ParakeetProvider,
 }
 
 

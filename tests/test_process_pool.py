@@ -308,7 +308,8 @@ def test_two_workers_for_one_configuration_are_rejected(tmp_path: Path) -> None:
 def test_worker_specs_have_one_worker_for_each_configuration_with_a_backend(tmp_path: Path) -> None:
     config = load_config()
     specs = worker_specs(config, tmp_path / "models")
-    assert [spec.configuration_id for spec in specs] == list(config.configurations)
+    with_backend = [item.id for item in config.configurations.values() if item.backend is not None]
+    assert [spec.configuration_id for spec in specs] == with_backend
     turbo = specs[0]
     assert (turbo.engine, turbo.backend, turbo.factory) == ("whisper", "GPU", WhisperProvider)
     assert turbo.model_dir == tmp_path / "models" / config.configurations[turbo.configuration_id].model

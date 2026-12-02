@@ -125,7 +125,7 @@ def test_transcribe_before_load_raises() -> None:
 
 def test_registry_has_whisper() -> None:
     assert engine_factory("whisper") is WhisperProvider
-    assert set(ENGINE_PROVIDERS) == {"whisper"}
+    assert set(ENGINE_PROVIDERS) == {"whisper", "parakeet"}
 
 
 def test_the_main_process_modules_do_not_import_openvino() -> None:

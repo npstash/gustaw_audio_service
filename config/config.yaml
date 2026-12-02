@@ -19,6 +19,25 @@ configurations:
     backend: GPU
     quality: accurate
     max_chunk_s: 30
+  # max_chunk_s of a parakeet configuration must not be more than PARAKEET_WINDOW (30 s).
+  parakeet-gpu:
+    engine: parakeet
+    model: parakeet-tdt-0.6b-v3
+    backend: GPU
+    quality: fast
+    max_chunk_s: 30
+  parakeet-npu:
+    engine: parakeet
+    model: parakeet-tdt-0.6b-v3
+    backend: NPU
+    quality: fast
+    max_chunk_s: 30
+  # No backend: the configuration uses the workers of parakeet-gpu and parakeet-npu.
+  parakeet:
+    engine: parakeet
+    model: parakeet-tdt-0.6b-v3
+    quality: fast
+    max_chunk_s: 30
 
 # The Hugging Face repository and the revision (a full commit ID) of each model.
 # "files" limits the download to these files. Without "files", the download gets the full repository.
@@ -29,6 +48,16 @@ models:
   whisper-large-v3:
     repo: OpenVINO/whisper-large-v3-fp16-ov
     revision: 220761e60602a5ca694c409d5f424563b75d6820
+  # Parakeet TDT 0.6b v3 as fp32 ONNX. OpenVINO reads the ONNX files at the load.
+  parakeet-tdt-0.6b-v3:
+    repo: istupakov/parakeet-tdt-0.6b-v3-onnx
+    revision: 8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce
+    files:
+      - encoder-model.onnx
+      - encoder-model.onnx.data
+      - decoder_joint-model.onnx
+      - vocab.txt
+      - config.json
   # The voice activity detector: Silero VAD v6.2 in the if-less ONNX format (opset 18). The key is fixed.
   # The file is the same as silero_vad_op18_ifless.onnx of the release v6.2.3 of snakers4/silero-vad.
   silero-vad:

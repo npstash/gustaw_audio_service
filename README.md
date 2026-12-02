@@ -2,7 +2,7 @@
 
 The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
-Status: the project files, the image, the model download, the worker process, the worker pool, the engine provider `whisper`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. Not tested on the target host: the deployment is step 4f of [TODO.md](sdd/TODO.md). The speaker fields and Parakeet are later steps.
+Status: the project files, the image, the model download, the worker process, the worker pool, the engine providers `whisper` and `parakeet`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. Not tested on the target host: the deployment is step 4f of [TODO.md](sdd/TODO.md), and the parakeet provider. The speaker fields are a later step.
 
 ## Commands
 
@@ -100,7 +100,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/cli.py` | The command line. |
 | `src/gustaw_audio_service/config.py` | The selection, the load and the validation of the configuration file. |
 | `src/gustaw_audio_service/download.py` | The model download. |
-| `src/gustaw_audio_service/shared.py` | The value types and the errors of the main process and the worker: audio, chunk result, capabilities, failures. |
+| `src/gustaw_audio_service/shared.py` | The value types and the errors of the main process and the worker: audio, chunk result, capabilities, failures. Also PARAKEET_WINDOW. |
 | `src/gustaw_audio_service/main/` | The main process. |
 | `src/gustaw_audio_service/main/worker_pool.py` | The interface of the worker pool. |
 | `src/gustaw_audio_service/main/process_pool.py` | The worker pool with one worker process for each configuration with a backend. |
@@ -127,6 +127,8 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/worker/engine.py` | The interface of an engine provider. |
 | `src/gustaw_audio_service/worker/registry.py` | The engine providers by engine name. |
 | `src/gustaw_audio_service/worker/whisper.py` | The engine provider `whisper`. |
+| `src/gustaw_audio_service/worker/parakeet.py` | The engine provider `parakeet`: the encoder, the greedy TDT decode, the words and the segments. |
+| `src/gustaw_audio_service/worker/parakeet_features.py` | The mel features of Parakeet with NumPy. |
 | `src/gustaw_audio_service/worker/messages.py` | The messages on the pipe. |
 | `src/gustaw_audio_service/worker/process.py` | The worker loop and the compile caches. |
 | `tests/fake_engine.py` | The fake engine provider of the tests. |
@@ -134,6 +136,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `tests/fake_vad.py` | The fake voice activity detector of the tests. |
 | `tests/fake_worker_pool.py` | The verified fake of the worker pool. `tests/test_worker_pool_contract.py` verifies it. |
 | `tests/fake_pipeline.py` | The fake decoder, splitter and clock of the tests of the service. |
+| `tests/data/make_parakeet_mel_reference.py` | The script that writes the reference fixture of the Parakeet features, `tests/data/parakeet_mel_reference.npy`, with `nemo128.onnx` and onnxruntime. The tests do not run it. |
 | `Dockerfile` | The image. |
 | `compose.yaml` | The container. |
 | `prepare.sh`, `update.sh` | The deployment on a host. |
