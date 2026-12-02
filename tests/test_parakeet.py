@@ -185,6 +185,14 @@ def test_words_are_limited_to_the_chunk_and_drop_empty_text() -> None:
     assert _rounded(words) == [Word(0.0, 0.08, "bry"), Word(0.8, 1.0, "Gustaw")]
 
 
+def test_words_drop_the_special_tokens() -> None:
+    vocabulary = ["▁Tak", "<unk>", "<|pl|>", "▁nie", "<blk>"]
+    tokens = [Token(0, 0, 1), Token(1, 1, 0), Token(2, 2, 1), Token(3, 4, 1)]
+    # A special token adds no text and no word. It also does not end the word before it.
+    assert _rounded(make_words(tokens, vocabulary, 1.0)) == [Word(0.0, 0.08, "Tak"), Word(0.32, 0.4, "nie")]
+    assert make_words([Token(1, 0, 1), Token(2, 1, 1)], vocabulary, 1.0) == []
+
+
 def test_segments_end_after_a_sentence_end_and_at_the_end_of_the_chunk() -> None:
     words = [
         Word(0.0, 0.3, "Dzień"),

@@ -166,10 +166,16 @@ def _clamp(value: float, duration: float) -> float:
 def token_pieces(tokens: Sequence[Token], vocabulary: Sequence[str]) -> list[tuple[Token, str]]:
     """Return each token with its text from the vocabulary.
 
-    This is the only function that changes a token ID to text. The special tokens, e.g. <unk>
-    or <|pl|>, stay in the text.
+    This is the only function that changes a token ID to text. It removes each special token,
+    e.g. <unk> or <|pl|>: a vocabulary entry that starts with "<" and ends with ">".
     """
-    return [(token, vocabulary[token.id]) for token in tokens]
+    pieces = [(token, vocabulary[token.id]) for token in tokens]
+    return [(token, piece) for token, piece in pieces if not is_special(piece)]
+
+
+def is_special(piece: str) -> bool:
+    """Return True for a special token of the vocabulary, e.g. <unk>, <|nospeech|> or <|pl|>."""
+    return len(piece) >= 2 and piece.startswith("<") and piece.endswith(">")
 
 
 def make_words(tokens: Sequence[Token], vocabulary: Sequence[str], duration: float) -> list[Word]:

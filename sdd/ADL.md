@@ -124,3 +124,4 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261202-01 Nestor 261cfaa67833 The maximum chunk length is 30 s for Whisper and for Parakeet, and the Parakeet window is 30 s; max_chunk_s stays a key of each configuration; this replaces the 32 s of 20261115-15 and 20261115-16
 - 20261202-02 Nestor 261cfaa67833 A parakeet configuration with a max_chunk_s above the Parakeet window stops the start of the service
 - 20261202-03 Opus-5.5 261cfaa67833 The NumPy features use a symmetric Hann window and a reflection of 256 samples at each end, as nemo128.onnx does
+- 20261202-04 Nestor e2c25ca0aad6 The parakeet provider removes the special tokens of the vocabulary from the text and the words
