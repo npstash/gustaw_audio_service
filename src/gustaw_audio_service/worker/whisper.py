@@ -28,6 +28,18 @@ WHISPER_LANGUAGES: frozenset[str] = frozenset(
 )
 
 
+def pipeline_options(cache_dir: Path | None) -> dict[str, str | bool]:
+    """Return the options of the construction of WhisperPipeline.
+
+    word_timestamps must be on at the construction, else generate gives no word times.
+    CACHE_DIR is in the options only with a cache folder.
+    """
+    options: dict[str, str | bool] = {"word_timestamps": True}
+    if cache_dir is not None:
+        options[CACHE_DIR_PROPERTY] = str(cache_dir)
+    return options
+
+
 class WhisperChunkLike(Protocol):
     """A segment of a result: WhisperDecodedResultChunk."""
 
@@ -169,14 +181,13 @@ class WhisperProvider(EngineProvider):
     def languages(self, model_dir: Path) -> frozenset[str] | None:
         return model_languages(model_dir)
 
-    def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
+    def load(self, model_dir: Path, backend: str, cache_dir: Path | None) -> None:
         # Import here: the import of openvino_genai is slow, and the main process does not need it.
         # Block the telemetry of openvino first: it forks the worker and sends data.
         block_openvino_telemetry()
         import openvino_genai
 
-        # word_timestamps must be on at the construction, else generate gives no word times.
-        options: dict[str, str | bool] = {"word_timestamps": True, CACHE_DIR_PROPERTY: str(cache_dir)}
+        options = pipeline_options(cache_dir)
         # The assignment makes mypy check that WhisperPipeline satisfies WhisperPipelineLike.
         self._pipeline = openvino_genai.WhisperPipeline(str(model_dir), backend, **options)
 

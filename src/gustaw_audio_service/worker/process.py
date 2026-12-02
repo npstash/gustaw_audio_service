@@ -49,21 +49,31 @@ class WorkerSpec:
     backend: str
     # The cache folder of the service: the parent folder of the models folder.
     cache_dir: Path
+    # RUNTIME_LAYER_CACHING of the configuration: the OpenVINO model cache (CACHE_DIR) is on.
+    runtime_layer_caching: bool
 
 
-def prepare_caches(cache_dir: Path, environ: MutableMapping[str, str] = os.environ) -> Path:
-    """Make the cache folders, and set NEO_CACHE_ENV if it is not set. Return the OpenVINO cache folder."""
-    openvino_cache = cache_dir / OPENVINO_CACHE_FOLDER
-    openvino_cache.mkdir(parents=True, exist_ok=True)
+def prepare_caches(
+    cache_dir: Path, runtime_layer_caching: bool, environ: MutableMapping[str, str] = os.environ
+) -> Path | None:
+    """Make the cache folders, and set NEO_CACHE_ENV if it is not set.
+
+    Return the OpenVINO cache folder, or None if runtime_layer_caching is false. Then make no
+    OpenVINO cache folder. runtime_layer_caching has no effect on NEO_CACHE_ENV.
+    """
     if not environ.get(NEO_CACHE_ENV):
         neo_cache = cache_dir / NEO_CACHE_FOLDER
         neo_cache.mkdir(parents=True, exist_ok=True)
         environ[NEO_CACHE_ENV] = str(neo_cache)
+    if not runtime_layer_caching:
+        return None
+    openvino_cache = cache_dir / OPENVINO_CACHE_FOLDER
+    openvino_cache.mkdir(parents=True, exist_ok=True)
     return openvino_cache
 
 
 def _load(spec: WorkerSpec) -> EngineProvider:
-    openvino_cache = prepare_caches(spec.cache_dir)
+    openvino_cache = prepare_caches(spec.cache_dir, spec.runtime_layer_caching)
     provider = spec.factory()
     provider.load(spec.model_dir, spec.backend, openvino_cache)
     return provider

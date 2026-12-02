@@ -108,8 +108,8 @@ class Catalog:
     ) -> Catalog:
         """Make the catalog.
 
-        Raise ValueError for a worker configuration with no worker in the pool, and for a model
-        of a worker with no traits or no max_chunk_s.
+        Raise ValueError for a worker configuration with no worker in the pool, for a model
+        of a worker with no traits or no max_chunk_s, and if auto or default_config has no candidate.
         """
         known = set(pool.configuration_ids)
         workers: list[Worker] = []
@@ -135,7 +135,12 @@ class Catalog:
                 )
             )
         traits = {trait for model in models.values() for trait in (model.traits or ())}
-        return cls(configurations, tuple(workers), default_config, frozenset(FIXED_LABELS | traits))
+        catalog = cls(configurations, tuple(workers), default_config, frozenset(FIXED_LABELS | traits))
+        # The model list never shows auto or default with no candidate.
+        for model_id in (AUTO, DEFAULT):
+            if not catalog.candidates(model_id):
+                raise ValueError(f"the model {model_id!r} has no candidate worker")
+        return catalog
 
     def configuration(self, model_id: str) -> EngineConfig | None:
         """Return the configuration of the value of model: None for auto, else ModelNotFoundError if it is unknown."""
@@ -163,6 +168,17 @@ class Catalog:
             and item.model in (None, worker.model)
             and item.backend in (None, worker.backend)
         )
+
+    def check_model(self, model_id: str) -> tuple[Worker, ...]:
+        """Return the candidates of model. They are never empty.
+
+        Raise InvalidValueError for an empty model, and ModelNotFoundError for an unknown model
+        and for a configuration with no candidate. These errors come before the errors of the labels.
+        """
+        candidates = self.candidates(model_id)
+        if not candidates:
+            raise ModelNotFoundError(model_id)
+        return candidates
 
 
 def parse_preferences(value: str | None, known: Collection[str]) -> tuple[str, ...]:
@@ -234,14 +250,11 @@ def select(
 ) -> Selection:
     """Return the selection of a request (DESIGN, section 6.1.2).
 
-    Raise InvalidValueError for an unknown label, an empty model and a language that no
-    candidate knows. Raise ModelNotFoundError for an unknown model and for a configuration
-    with no candidate.
+    The errors come in this order: the errors of model (Catalog.check_model), an unknown label
+    (InvalidValueError), a language that no candidate knows (InvalidValueError).
     """
+    candidates = list(catalog.check_model(model_id))
     check_labels(labels, catalog.labels)
-    candidates = list(catalog.candidates(model_id))
-    if not candidates:
-        raise ModelNotFoundError(model_id)
     # The filter language is never skipped.
     if language is not None:
         candidates = [worker for worker in candidates if worker.languages is None or language in worker.languages]

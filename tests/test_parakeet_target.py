@@ -62,7 +62,8 @@ def test_parakeet_loads_and_transcribes(configuration_id: str, monkeypatch: pyte
     model = config.models[configuration.model]
     assert is_present(root, model), f"{model.name} is not in {root}: run ./run.sh download"
     provider = ParakeetProvider()
-    provider.load(model_dir(root, model), configuration.backend, prepare_caches(root.parent))
+    caches = prepare_caches(root.parent, config.workers.caching(configuration))
+    provider.load(model_dir(root, model), configuration.backend, caches)
     # Two seconds of a quiet tone: the test checks the form of the result, not the text.
     time = numpy.arange(2 * SAMPLE_RATE, dtype=numpy.float32) / SAMPLE_RATE
     audio = (0.01 * numpy.sin(2 * numpy.pi * 440 * time)).astype(numpy.float32)

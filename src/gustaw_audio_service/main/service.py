@@ -173,6 +173,8 @@ class ScheduledTranscriptionService(TranscriptionService):
     async def submit(self, upload: bytes, form: TranscriptionForm) -> RequestHandle:
         if self._closed:
             raise RuntimeError("the service is closed")
+        # The errors of model come before the errors of the labels (DESIGN, section 6.1.2).
+        self._catalog.check_model(form.model)
         labels = parse_preferences(form.preferences, self._catalog.labels)
         selection = select(self._catalog, form.model, labels, form.language, form.prompt)
         request = self._requests.add(selection, form.language, form.prompt)

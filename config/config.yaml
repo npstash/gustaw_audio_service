@@ -9,6 +9,7 @@ server:
 # "models" and needs an engine. A configuration that fixes all three parts is a worker: one
 # worker process. A configuration with an open part has no worker: a request with its ID uses
 # one of the workers that match its fixed parts (sdd/DESIGN.md, section 6.1.2).
+# A worker can replace workers.runtime_layer_caching with its own "runtime_layer_caching".
 # The IDs auto and default are reserved.
 configurations:
   whisper-turbo-gpu:
@@ -23,6 +24,8 @@ configurations:
     engine: parakeet
     model: parakeet-tdt-0.6b-v3
     backend: GPU
+    # OpenVINO gives wrong encoder outputs from the OpenVINO model cache (sdd/DESIGN.md, section 11).
+    runtime_layer_caching: false
   parakeet-npu:
     engine: parakeet
     model: parakeet-tdt-0.6b-v3
@@ -73,6 +76,7 @@ models:
 
 workers:
   chunk_timeout_s: 300     # CHUNK_TIMEOUT
+  runtime_layer_caching: true  # RUNTIME_LAYER_CACHING
 
 selection:
   default_config: whisper  # DEFAULT_CONFIG

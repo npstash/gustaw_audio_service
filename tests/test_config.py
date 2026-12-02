@@ -43,6 +43,7 @@ def test_default_config_has_the_design_defaults() -> None:
     assert config.server.host == "127.0.0.1"
     assert config.server.port == 38445
     assert config.workers.chunk_timeout_s == 300
+    assert config.workers.runtime_layer_caching is True
     assert config.selection.default_config == "whisper"
     assert (config.requests.limit, config.requests.non_priority_limit, config.requests.retry_after_s) == (8, 4, 5)
     assert config.scheduler.priority_grace_s == 60
@@ -69,6 +70,14 @@ def test_default_config_has_the_design_configurations() -> None:
     for config_id, values in expected.items():
         item = config.configurations[config_id]
         assert (item.engine, item.model, item.backend, item.is_worker) == values
+    # Only parakeet-gpu has the OpenVINO model cache off (DESIGN, section 11).
+    caching = {item.id: config.workers.caching(item) for item in config.configurations.values() if item.is_worker}
+    assert caching == {
+        "whisper-turbo-gpu": True,
+        "whisper-large-v3-gpu": True,
+        "parakeet-gpu": False,
+        "parakeet-npu": True,
+    }
     models = {
         "whisper-large-v3-turbo": (("fast",), 30),
         "whisper-large-v3": (("accurate",), 30),
@@ -220,6 +229,34 @@ def _break_parakeet_window(data: Data) -> None:
     _section(data, "models", "parakeet-tdt-0.6b-v3")["max_chunk_s"] = 30.5
 
 
+def _break_caching_on_an_open_configuration(data: Data) -> None:
+    _section(data, "configurations", "whisper")["runtime_layer_caching"] = False
+
+
+def _break_caching_type(data: Data) -> None:
+    _section(data, "configurations", "parakeet-gpu")["runtime_layer_caching"] = "no"
+
+
+def _break_workers_caching_type(data: Data) -> None:
+    _section(data, "workers")["runtime_layer_caching"] = 1
+
+
+def _break_missing_workers_caching(data: Data) -> None:
+    del _section(data, "workers")["runtime_layer_caching"]
+
+
+def _break_no_worker_configuration(data: Data) -> None:
+    configurations = _section(data, "configurations")
+    for config_id in ("whisper-turbo-gpu", "whisper-large-v3-gpu", "parakeet-gpu", "parakeet-npu"):
+        del configurations[config_id]
+
+
+def _break_default_config_with_no_candidate(data: Data) -> None:
+    configurations = _section(data, "configurations")
+    del configurations["whisper-turbo-gpu"]
+    del configurations["whisper-large-v3-gpu"]
+
+
 def _break_root_type(data: Data) -> None:
     data.clear()
 
@@ -253,6 +290,12 @@ BREAKS: list[Callable[[Data], None]] = [
     _break_default_config,
     _break_request_limits,
     _break_parakeet_window,
+    _break_caching_on_an_open_configuration,
+    _break_caching_type,
+    _break_workers_caching_type,
+    _break_missing_workers_caching,
+    _break_no_worker_configuration,
+    _break_default_config_with_no_candidate,
     _break_root_type,
 ]
 
@@ -294,6 +337,21 @@ def test_configurations_with_open_parts_are_valid() -> None:
     npu = config.configurations["npu"]
     assert (npu.engine, npu.model, npu.backend, npu.is_worker) == (None, None, "NPU", False)
     assert config.models["whisper-large-v3"].traits == ()
+
+
+def test_a_worker_configuration_can_replace_runtime_layer_caching() -> None:
+    data = copy.deepcopy(_default_data())
+    _section(data, "workers")["runtime_layer_caching"] = False
+    _section(data, "configurations", "parakeet-npu")["runtime_layer_caching"] = True
+    config = parse_config(data)
+    values = {item.id: config.workers.caching(item) for item in config.configurations.values() if item.is_worker}
+    assert values == {
+        "whisper-turbo-gpu": False,
+        "whisper-large-v3-gpu": False,
+        "parakeet-gpu": False,
+        "parakeet-npu": True,
+    }
+    assert config.configurations["whisper-turbo-gpu"].runtime_layer_caching is None
 
 
 def test_default_config_can_be_a_worker() -> None:

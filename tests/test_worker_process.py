@@ -62,7 +62,7 @@ class Worker:
         self.connection.close()
 
 
-def _spec(tmp_path: Path, fail_load_from: int | None = None) -> WorkerSpec:
+def _spec(tmp_path: Path, fail_load_from: int | None = None, runtime_layer_caching: bool = True) -> WorkerSpec:
     return WorkerSpec(
         configuration_id="fake-gpu",
         engine="fake",
@@ -70,6 +70,7 @@ def _spec(tmp_path: Path, fail_load_from: int | None = None) -> WorkerSpec:
         model_dir=tmp_path / "models" / "fake-model",
         backend="GPU",
         cache_dir=tmp_path / "cache",
+        runtime_layer_caching=runtime_layer_caching,
     )
 
 
@@ -92,6 +93,18 @@ def test_worker_loads_then_reports_ready(worker: Worker, tmp_path: Path) -> None
     ]
     assert (cache / OPENVINO_CACHE_FOLDER).is_dir()
     assert (cache / NEO_CACHE_FOLDER).is_dir()
+
+
+def test_worker_with_the_openvino_cache_off_loads_with_no_cache_folder(tmp_path: Path) -> None:
+    item = Worker(_spec(tmp_path, runtime_layer_caching=False))
+    try:
+        assert item.receive() == Ready()
+        cache = tmp_path / "cache"
+        assert fake_engine.loads(tmp_path) == [f"{tmp_path / 'models' / 'fake-model'}|GPU||{cache / NEO_CACHE_FOLDER}"]
+        assert not (cache / OPENVINO_CACHE_FOLDER).exists()
+        assert (cache / NEO_CACHE_FOLDER).is_dir()
+    finally:
+        item.close()
 
 
 def test_worker_transcribes_each_chunk(worker: Worker) -> None:
@@ -145,9 +158,17 @@ def test_failed_load_reports_and_ends(tmp_path: Path) -> None:
 
 def test_prepare_caches_keeps_a_set_neo_cache_dir(tmp_path: Path) -> None:
     environ = {NEO_CACHE_ENV: "/elsewhere"}
-    assert prepare_caches(tmp_path, environ) == tmp_path / OPENVINO_CACHE_FOLDER
+    assert prepare_caches(tmp_path, True, environ) == tmp_path / OPENVINO_CACHE_FOLDER
     assert environ[NEO_CACHE_ENV] == "/elsewhere"
     assert not (tmp_path / NEO_CACHE_FOLDER).exists()
     empty: dict[str, str] = {}
-    prepare_caches(tmp_path, empty)
+    prepare_caches(tmp_path, True, empty)
     assert empty[NEO_CACHE_ENV] == str(tmp_path / NEO_CACHE_FOLDER)
+
+
+def test_prepare_caches_with_the_openvino_cache_off_sets_only_neo_cache_dir(tmp_path: Path) -> None:
+    empty: dict[str, str] = {}
+    assert prepare_caches(tmp_path, False, empty) is None
+    assert not (tmp_path / OPENVINO_CACHE_FOLDER).exists()
+    assert empty[NEO_CACHE_ENV] == str(tmp_path / NEO_CACHE_FOLDER)
+    assert (tmp_path / NEO_CACHE_FOLDER).is_dir()

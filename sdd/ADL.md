@@ -142,3 +142,9 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261202-19 Nestor 1a910e9c49c4 The configuration IDs auto and default are reserved
 - 20261202-20 Opus-5.5 1a910e9c49c4 A trait cannot have the name priority, background or language_detection
 - 20261202-21 Opus-5.5 1a910e9c49c4 The model list always has the entries auto and default, also with no candidates
+- 20261202-22 Nestor 516b3132c7af Each worker has the setting runtime_layer_caching for the OpenVINO model cache, with a default for all workers; the setting does not control the compiler cache of the GPU driver
+- 20261202-23 Nestor 516b3132c7af The default configuration turns runtime_layer_caching off for parakeet-gpu
+- 20261202-24 Nestor 516b3132c7af runtime_layer_caching on a configuration with open parts stops the start
+- 20261202-25 Nestor 516b3132c7af With runtime_layer_caching off, the engine provider gets no cache folder and gives no CACHE_DIR to OpenVINO
+- 20261202-26 Nestor 516b3132c7af The start stops if default or auto has no candidate; this replaces 20261202-21
+- 20261202-27 Nestor 516b3132c7af The errors of the field model come before the errors of the labels

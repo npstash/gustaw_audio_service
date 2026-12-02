@@ -22,6 +22,7 @@ from gustaw_audio_service.worker.parakeet import (
     FloatArray,
     ParakeetProvider,
     Token,
+    compile_config,
     greedy_decode,
     make_result,
     make_segments,
@@ -276,6 +277,11 @@ def test_a_chunk_longer_than_the_window_fails() -> None:
     with pytest.raises(ValueError, match="longer than the parakeet window"):
         provider.transcribe(numpy.zeros(30 * SAMPLE_RATE + 160, dtype=numpy.float32), None, None)
     assert len(model.encode_calls) == 1
+
+
+def test_compile_config_has_cache_dir_only_with_a_cache_folder(tmp_path: Path) -> None:
+    assert compile_config(tmp_path) == {"PERFORMANCE_HINT": "LATENCY", "CACHE_DIR": str(tmp_path)}
+    assert compile_config(None) == {"PERFORMANCE_HINT": "LATENCY"}
 
 
 def test_transcribe_before_load_raises() -> None:

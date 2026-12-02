@@ -115,7 +115,7 @@ flowchart TD
 - **registry:** the engine providers by the engine name of the configuration.
 - **engine provider:** the interface to one speech engine (section 6.2.2). The configuration gives the provider and the backend of each worker.
   - **whisper:** OpenVINO GenAI `WhisperPipeline`, with word timestamps on. Each call asks for segment times and word times. The vocabulary prompt goes with each call as `hotwords`. A request language goes to the call. Without it, the pipeline detects the language.
-    - The construction sets `word_timestamps` and the OpenVINO property `CACHE_DIR`.
+    - The construction sets `word_timestamps`. With the OpenVINO model cache on, it also sets the OpenVINO property `CACHE_DIR` (section 6.2.2).
     - Each call sets `return_timestamps`, `word_timestamps` and the task `transcribe`. A request language goes as the token `<|xx|>`.
     - The provider removes the white space at the start and the end of each text and word.
     - It limits each time to the chunk. A segment with an end before its start ends at the end of the chunk.
@@ -262,6 +262,7 @@ The model of a worker has `traits` and `max_chunk_s` (section 8.2). A worker has
 - A configuration with open parts and no candidate has no entry.
 - The entry of `auto` has only the added field `candidates`, with each worker.
 - The entry of `default` has the added fields of DEFAULT_CONFIG (`whisper`): its fixed parts and its candidates.
+- The lists of `auto` and `default` are never empty. Without a candidate for one of them, the service does not start (section 8.2).
 
 Default set of workers:
 
@@ -291,7 +292,7 @@ The selection gives each request one worker and a class. All chunks of the reque
 - `default` is the configuration DEFAULT_CONFIG (`whisper`).
 - Another value is the ID of a configuration. An unknown ID gives `404` `model_not_found`.
 
-The candidates are the workers that match the fixed parts of the configuration, in the order of the configuration file. With no candidate, the request gets `404` `model_not_found`.
+The candidates are the workers that match the fixed parts of the configuration, in the order of the configuration file. With no candidate, the request gets `404` `model_not_found`. `auto` and `default` always have a candidate (section 8.2).
 
 **Filters.** Each filter takes the list of candidates and gives a shorter or equal list. The filters run in this order:
 
@@ -316,6 +317,12 @@ A prompt that the selected worker cannot use gives the result warning `prompt_ig
 **Class.** The first of the labels `priority` and `background` sets the class: priority or background. With neither label, the class is normal.
 
 **Field values.** The labels of `preferences` are separated by commas. The white space around a label has no effect. A field with no text or only white space has no labels. An empty label or an unknown label gives `400` `invalid_value` with the param `preferences`. An empty `model` gives `400` `invalid_value` with the param `model`.
+
+**Order of the errors.** The selection checks the fields in this order. The first error is the answer.
+
+1. `model`: an empty value gives `400` `invalid_value`. An unknown ID or a configuration with no candidate gives `404` `model_not_found`.
+2. `preferences`: an empty or unknown label gives `400` `invalid_value`.
+3. `language`: the filter `language` (see "Filters").
 
 **Result.** The selection gives the worker (its configuration ID, engine, model and backend), the class and `max_chunk_s` of the model of the worker.
 
@@ -459,13 +466,15 @@ The interface to one speech engine on one backend. The configuration gives the p
 | --- | --- | --- |
 | capabilities | — | `language_detection`, `prompt`, `word_times` |
 | languages | The model folder | The language codes that the model accepts, or none for no limit |
-| load | The model folder, the backend and the folder of the compile cache | — |
+| load | The model folder, the backend, and the folder of the OpenVINO model cache or none | — |
 | transcribe | Audio (float32 PCM, 16 kHz, mono), the language or none, the prompt or none | A chunk result |
 
 - The capabilities do not depend on the load.
 - `languages` loads no model and imports no inference library. The whisper provider reads the keys of `lang_to_id` in `generation_config.json` of the model folder, e.g. `<|pl|>` for `pl`. Without this file or key, it gives the 100 language codes of Whisper large-v3.
 - The parakeet provider gives the fixed list of the 25 languages of Parakeet TDT 0.6b v3: `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv`, `uk`. A request language only labels the result.
 - An error of load is a failed load. An error of transcribe is a failed chunk.
+- With a cache folder, the provider gives it to OpenVINO as the property `CACHE_DIR`. The whisper provider puts it into the options of `WhisperPipeline`. The parakeet provider puts it into the compile configuration of each model.
+- With no cache folder, the provider gives no `CACHE_DIR` to OpenVINO. OpenVINO then compiles the model at each load.
 - A provider without the capability `prompt` ignores the prompt.
 - The registry gives the provider of each engine name. A configuration with an engine that has no provider stops the start of the service.
 
@@ -492,6 +501,8 @@ The worker pool has one worker for each worker configuration (section 6.1.1). A 
 | stop | — | — |
 
 **Start.** The pool starts the workers one after the other. It waits for the load of each model, with no time limit. If a model does not load, the pool stops each worker and raises `WorkerLoadError`.
+
+Each worker gets the value of RUNTIME_LAYER_CACHING (true) of its configuration (section 8.2). A restart of a worker uses the same value.
 
 **Run.** A worker runs one chunk at a time. The calls for one worker wait in arrival order.
 
@@ -530,7 +541,7 @@ The worker process holds one engine provider. The messages on the pipe are datac
 | `ChunkDone` | worker to main process | Chunk ID, chunk result |
 | `ChunkError` | worker to main process | Chunk ID, error |
 
-1. The worker sets the compile caches (section 9.1). It loads the model of its configuration.
+1. The worker sets the compile caches of its configuration (section 9.1). It loads the model of its configuration. With the OpenVINO model cache off, the load gets no cache folder (section 6.2.2).
 2. After the load, it sends `Ready`. After a failed load, it sends `LoadFailed` and ends with the exit code 1.
 3. For each `TranscribeRequest`, it sends `ChunkDone`, or `ChunkError` after an error of the provider. Then it waits for the next message.
 4. At `Shutdown` or a closed pipe, it ends with the exit code 0. Another object on the pipe ends it with the exit code 2.
@@ -685,10 +696,13 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 
 | Function | In | Out |
 | --- | --- | --- |
-| `Catalog.build` | The configurations, the models, DEFAULT_CONFIG, the worker pool | `Catalog`: the configurations, the workers in the order of the file, DEFAULT_CONFIG and the known labels. Else `ValueError` for a worker configuration with no worker in the pool, or with a model with no `traits` or no `max_chunk_s`. |
-| `Catalog.candidates` | The value of `model` | The candidates in the order of the file, else `InvalidValueError` or `ModelNotFoundError` |
+| `Catalog.build` | The configurations, the models, DEFAULT_CONFIG, the worker pool | `Catalog`: the configurations, the workers in the order of the file, DEFAULT_CONFIG and the known labels. Else `ValueError` for a worker configuration with no worker in the pool, or with a model with no `traits` or no `max_chunk_s`. Also `ValueError` if `auto` or DEFAULT_CONFIG has no candidate. |
+| `Catalog.candidates` | The value of `model` | The candidates in the order of the file, also an empty list. Else `InvalidValueError` or `ModelNotFoundError` |
+| `Catalog.check_model` | The value of `model` | The candidates, else the errors of `model` of section 6.1.2: `InvalidValueError`, or `ModelNotFoundError` also for no candidate |
 | `parse_preferences` | The text of the field `preferences`, or none, and the known labels | The labels in their order, else `InvalidValueError` |
-| `select` | `Catalog`, the value of `model`, the labels, the language or none, the prompt or none | `Selection`, else `InvalidValueError` or `ModelNotFoundError` |
+| `select` | `Catalog`, the value of `model`, the labels, the language or none, the prompt or none | `Selection`, else `InvalidValueError` or `ModelNotFoundError` in the order of section 6.1.2 |
+
+`submit` calls `Catalog.check_model` before `parse_preferences`. Thus the errors of `model` come before the errors of the labels.
 
 A `Worker` has the configuration ID, the engine, the model, the backend, the traits and `max_chunk_s` of the model, and the capabilities and the languages of the worker pool. `Selection` has the fields `model_id` (the value of `model`), `worker`, `request_class` (`priority`, `normal` or `background`) and `max_chunk_s`.
 
@@ -774,15 +788,19 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 - a configuration with the ID `auto` or `default`: these IDs are reserved;
 - a model of a configuration with no `traits` or no `max_chunk_s`;
 - a model of a parakeet configuration with a `max_chunk_s` above PARAKEET_WINDOW (30 s);
-- a DEFAULT_CONFIG that is not an ID of `configurations`.
+- the key `runtime_layer_caching` on a configuration with an open part;
+- a configuration file with no worker configuration: `auto` then has no candidate;
+- a DEFAULT_CONFIG that is not an ID of `configurations`;
+- a DEFAULT_CONFIG with no candidate.
 
 | Key | Content |
 | --- | --- |
 | `server.host`, `server.port` | SERVICE_HOST, SERVICE_PORT |
-| `configurations.<id>` | `engine`, `model` and `backend`, each optional (section 6.1.1) |
+| `configurations.<id>` | `engine`, `model` and `backend`, each optional (section 6.1.1). `runtime_layer_caching` (optional, only on a worker configuration): `true` or `false`. It replaces RUNTIME_LAYER_CACHING for this worker. |
 | `models.<name>` | `repo`: the Hugging Face repository. `revision`: a full commit ID of 40 hex digits. `files` (optional): the list of files to download; without it, the download gets the full repository. `traits`: a list of words (section 6.1.2). `max_chunk_s`: the maximum chunk length. A model that no configuration uses needs no `traits` and no `max_chunk_s`. |
 | `models.silero-vad` | The model of the voice activity detector. The key is fixed and required. It has no `traits` and no `max_chunk_s`. |
 | `workers.chunk_timeout_s` | CHUNK_TIMEOUT |
+| `workers.runtime_layer_caching` | RUNTIME_LAYER_CACHING: the OpenVINO model cache of each worker that does not set its own value (section 9.1) |
 | `selection.default_config` | DEFAULT_CONFIG |
 | `requests.limit`, `requests.non_priority_limit`, `requests.retry_after_s` | REQUEST_LIMIT, NON_PRIORITY_REQUEST_LIMIT, RETRY_AFTER |
 | `scheduler.priority_grace_s` | PRIORITY_GRACE |
@@ -807,7 +825,10 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 - The rootfs is read-only. The container has `no-new-privileges`. Python writes no bytecode.
 - `HOME` is a `tmpfs` at `/home/gustaw_audio_service`. `/tmp` is a `tmpfs`. The temporary audio files are in a `tmpfs` at `/tmp/audio`.
 - `HOME/.cache` is a `tmpfs` too, with the process user as owner. It holds the caches of the libraries that use only `HOME`, e.g. `ze_intel_npu_cache` of the NPU driver. A restart of the container loses them.
-- Each worker sets the OpenVINO property `CACHE_DIR` to `openvino_cache/` of the cache folder. It sets `NEO_CACHE_DIR`, the compiler cache of the GPU driver, to `neo_compiler_cache/` of the cache folder, if the variable is not set. The cache folder is the parent folder of the models folder.
+- The cache folder is the parent folder of the models folder. It holds two compile caches.
+- The OpenVINO model cache: a worker with RUNTIME_LAYER_CACHING (true) sets the OpenVINO property `CACHE_DIR` to `openvino_cache/` of the cache folder. A worker with the value `false` gives no `CACHE_DIR` and makes no `openvino_cache/` (section 6.2.2).
+- The compiler cache of the GPU driver: each worker sets `NEO_CACHE_DIR` to `neo_compiler_cache/` of the cache folder, if the variable is not set. RUNTIME_LAYER_CACHING has no effect on it.
+- In the default configuration file, `parakeet-gpu` has the OpenVINO model cache off (section 11).
 - The compile cache of a Whisper model on the GPU is about the size of its weights. Thus the cache folder needs about two times the size of the models.
 - The main process writes one log line for each request to the standard output: the method, the path, the status (or `cancelled`) and the time. The line has no audio and no transcript text. The level is INFO.
 - The image holds only committed code. A restart of the container does not update the code.
@@ -895,6 +916,14 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 - Not verified: the key `lang_to_id` in `generation_config.json` of the OpenVINO Whisper models of the configuration. Without it, the service uses the fixed list of Whisper large-v3.
 - The api holds each upload in memory until the decode, up to MAX_UPLOAD (30 MB) for each request in the request list.
 - A cancellation of the event loop during a split does not close the decoded audio of that request.
+- OpenVINO 2026.4.1 on the GPU of the target host gives wrong outputs for the Parakeet encoder from the OpenVINO model cache.
+  - The fault occurs in a new process that imports the blob from `CACHE_DIR`. The process that compiles and writes the blob is correct.
+  - The maximum difference of the outputs is 0.27, and the text is empty. OpenVINO raises no error.
+  - `CACHE_MODE` `OPTIMIZE_SIZE` has the same fault.
+  - The decoder with the joint network on the GPU, Parakeet on the NPU and Whisper on the GPU import correctly.
+  - Thus `parakeet-gpu` of the default configuration file has `runtime_layer_caching: false`. Without the OpenVINO model cache, the encoder compiles in about 4 s, with a warm compiler cache of the GPU driver.
+  - Compile times with no OpenVINO model cache: Whisper turbo 4.9 s, Whisper large-v3 10.0 s, Parakeet on the GPU 3.9 s, Parakeet on the NPU 23.3 s.
+  - After each update of OpenVINO, run the target test of the OpenVINO model cache with the cache of `parakeet-gpu` on. Turn the cache on again if the test passes.
 
 ## 12. Default values
 
@@ -922,6 +951,7 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | VAD_SILENCE_THRESHOLD | 0.35 | — | — | Speech probability below which speech ends |
 | MERGE_MIN_MATCH_WORDS | 2 | words | `merge.min_match_words` | Minimum number of matching words for a join after an overlap |
 | CHUNK_TIMEOUT | 300 | s | `workers.chunk_timeout_s` | Maximum time of a worker for one chunk |
+| RUNTIME_LAYER_CACHING | true | — | `workers.runtime_layer_caching` | Use of the OpenVINO model cache (`CACHE_DIR`) by a worker. A worker configuration can replace it. |
 | PARAKEET_WINDOW | 30 | s | — | Static input length of the Parakeet encoder on each backend |
 | PARAKEET_FRAME | 80 | ms | — | Audio of one encoder frame of Parakeet |
 | PARAKEET_MAX_SYMBOLS | 10 | tokens | — | Maximum number of tokens with no duration after each other in the Parakeet decode |

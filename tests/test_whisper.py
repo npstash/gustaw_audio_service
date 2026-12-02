@@ -21,6 +21,7 @@ from gustaw_audio_service.worker.whisper import (
     generate_options,
     language_code,
     language_token,
+    pipeline_options,
 )
 
 
@@ -107,6 +108,11 @@ def test_generate_options_ask_for_times_and_pass_language_and_prompt() -> None:
         "language": "<|pl|>",
         "hotwords": "Gustaw, NUC",
     }
+
+
+def test_pipeline_options_have_cache_dir_only_with_a_cache_folder(tmp_path: Path) -> None:
+    assert pipeline_options(tmp_path) == {"word_timestamps": True, "CACHE_DIR": str(tmp_path)}
+    assert pipeline_options(None) == {"word_timestamps": True}
 
 
 def test_transcribe_calls_generate_with_the_samples() -> None:

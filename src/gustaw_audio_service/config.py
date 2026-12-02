@@ -69,22 +69,41 @@ class ModelSource:
 
 @dataclass(frozen=True)
 class EngineConfig:
-    """A configuration: the fixed parts engine, model and backend. None is an open part."""
+    """A configuration: the fixed parts engine, model and backend. None is an open part.
+
+    runtime_layer_caching is the value of the key of a worker configuration, or None without
+    the key. None uses workers.runtime_layer_caching.
+    """
 
     id: str
     engine: str | None
     model: str | None
     backend: str | None
+    runtime_layer_caching: bool | None = None
 
     @property
     def is_worker(self) -> bool:
         """Return True if the configuration fixes each part: it is one worker process."""
         return self.engine is not None and self.model is not None and self.backend is not None
 
+    def matches(self, worker: EngineConfig) -> bool:
+        """Return True if the worker configuration has each fixed part of this configuration."""
+        return (
+            self.engine in (None, worker.engine)
+            and self.model in (None, worker.model)
+            and self.backend in (None, worker.backend)
+        )
+
 
 @dataclass(frozen=True)
 class WorkersConfig:
     chunk_timeout_s: float
+    # RUNTIME_LAYER_CACHING: the OpenVINO model cache (CACHE_DIR) of a worker with no own value.
+    runtime_layer_caching: bool
+
+    def caching(self, item: EngineConfig) -> bool:
+        """Return the value of RUNTIME_LAYER_CACHING of the worker configuration item."""
+        return self.runtime_layer_caching if item.runtime_layer_caching is None else item.runtime_layer_caching
 
 
 @dataclass(frozen=True)
@@ -216,6 +235,12 @@ class _Section:
             raise ConfigError(f"{self._key(key)}: {value} is out of range")
         return value
 
+    def boolean(self, key: str) -> bool:
+        value = self._get(key)
+        if not isinstance(value, bool):
+            raise ConfigError(f"{self._key(key)}: expected true or false")
+        return value
+
     def number(self, key: str, allow_zero: bool = False) -> float:
         """A number that is more than zero, or zero if allow_zero is true."""
         value = self._get(key)
@@ -251,12 +276,19 @@ def _configuration(config_id: str, section: _Section) -> EngineConfig:
     engine = section.string("engine", ENGINES) if section.has("engine") else None
     model = section.string("model") if section.has("model") else None
     backend = section.string("backend", BACKENDS) if section.has("backend") else None
+    caching = section.boolean("runtime_layer_caching") if section.has("runtime_layer_caching") else None
     section.close()
     if model is not None and engine is None:
         raise ConfigError(f"configurations.{config_id}.model: a model needs an engine")
     if engine is not None and backend is not None and backend not in ENGINE_BACKENDS[engine]:
         raise ConfigError(f"configurations.{config_id}.backend: {engine} cannot run on {backend}")
-    return EngineConfig(id=config_id, engine=engine, model=model, backend=backend)
+    item = EngineConfig(id=config_id, engine=engine, model=model, backend=backend, runtime_layer_caching=caching)
+    if caching is not None and not item.is_worker:
+        raise ConfigError(
+            f"configurations.{config_id}.runtime_layer_caching: only a configuration that fixes "
+            "the engine, the model and the backend can have this key"
+        )
+    return item
 
 
 def _check_model(item: EngineConfig, models: Mapping[str, ModelSource]) -> None:
@@ -305,16 +337,26 @@ def parse_config(data: object) -> Config:
         if item.id in RESERVED_IDS:
             raise ConfigError(f"configurations.{item.id}: the ID {item.id} is reserved")
         _check_model(item, models)
+    # auto has each worker as a candidate: it needs at least one worker.
+    workers_of_file = [item for item in configurations.values() if item.is_worker]
+    if not workers_of_file:
+        raise ConfigError("configurations: expected at least one configuration that fixes the engine, the model and the backend")
 
     workers_section = root.section("workers")
-    workers = WorkersConfig(chunk_timeout_s=workers_section.number("chunk_timeout_s"))
+    workers = WorkersConfig(
+        chunk_timeout_s=workers_section.number("chunk_timeout_s"),
+        runtime_layer_caching=workers_section.boolean("runtime_layer_caching"),
+    )
     workers_section.close()
 
     selection_section = root.section("selection")
     selection = SelectionConfig(default_config=selection_section.string("default_config"))
     selection_section.close()
-    if selection.default_config not in configurations:
+    default = configurations.get(selection.default_config)
+    if default is None:
         raise ConfigError(f"selection.default_config: {selection.default_config!r} is not an ID of configurations")
+    if not any(default.matches(worker) for worker in workers_of_file):
+        raise ConfigError(f"selection.default_config: the configuration {default.id!r} has no candidate worker")
 
     requests_section = root.section("requests")
     requests = RequestsConfig(

@@ -21,7 +21,7 @@ from gustaw_audio_service.shared import (
     WorkerPoolStoppedError,
 )
 from gustaw_audio_service.worker.engine import EngineFactory
-from gustaw_audio_service.worker.process import WorkerSpec
+from gustaw_audio_service.worker.process import OPENVINO_CACHE_FOLDER, WorkerSpec
 from gustaw_audio_service.worker.registry import UnknownEngineError
 from gustaw_audio_service.worker.whisper import WhisperProvider
 
@@ -35,6 +35,7 @@ def _spec(
     fail_load_from: int | None = None,
     slow_load_from: int | None = None,
     load_s: float = fake_engine.SLOW_S,
+    runtime_layer_caching: bool = True,
 ) -> WorkerSpec:
     state_dir.mkdir(parents=True, exist_ok=True)
     factory: EngineFactory = functools.partial(
@@ -47,6 +48,7 @@ def _spec(
         model_dir=state_dir / "model",
         backend="GPU",
         cache_dir=state_dir / "cache",
+        runtime_layer_caching=runtime_layer_caching,
     )
 
 
@@ -187,6 +189,18 @@ def test_restart_starts_a_new_worker(tmp_path: Path) -> None:
     _with_started(_pool(_spec(tmp_path)), body)
 
 
+def test_a_restart_keeps_the_openvino_cache_off(tmp_path: Path) -> None:
+    async def body(pool: ProcessWorkerPool) -> None:
+        await pool.restart("fake-gpu")
+        loads = fake_engine.loads(tmp_path)
+        assert len(loads) == 2
+        # The third part of each load line is the OpenVINO cache folder: empty for none.
+        assert [line.split("|")[2] for line in loads] == ["", ""]
+        assert not (tmp_path / "cache" / OPENVINO_CACHE_FOLDER).exists()
+
+    _with_started(_pool(_spec(tmp_path, runtime_layer_caching=False)), body)
+
+
 def test_restart_with_a_failed_load_raises(tmp_path: Path) -> None:
     async def body(pool: ProcessWorkerPool) -> None:
         with pytest.raises(WorkerLoadError):
@@ -315,6 +329,13 @@ def test_worker_specs_have_one_worker_for_each_worker_configuration(tmp_path: Pa
     assert (turbo.engine, turbo.backend, turbo.factory) == ("whisper", "GPU", WhisperProvider)
     assert turbo.model_dir == tmp_path / "models" / "whisper-large-v3-turbo"
     assert turbo.cache_dir == tmp_path
+    # parakeet-gpu has its own value false; the others use workers.runtime_layer_caching (true).
+    assert {spec.configuration_id: spec.runtime_layer_caching for spec in specs} == {
+        "whisper-turbo-gpu": True,
+        "whisper-large-v3-gpu": True,
+        "parakeet-gpu": False,
+        "parakeet-npu": True,
+    }
 
 
 def test_worker_specs_skip_a_configuration_with_an_open_part_and_reject_an_unknown_engine(tmp_path: Path) -> None:

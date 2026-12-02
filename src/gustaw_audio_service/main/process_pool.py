@@ -60,7 +60,8 @@ def worker_specs(
     """Return one worker for each worker configuration, in the order of the configuration file.
 
     cache_root is the cache folder of the service for the compile caches. The default is the
-    parent folder of models_root. Raise UnknownEngineError for an engine with no provider.
+    parent folder of models_root. Each worker gets RUNTIME_LAYER_CACHING of its configuration.
+    Raise UnknownEngineError for an engine with no provider.
     """
     cache_dir = models_root.parent if cache_root is None else cache_root
     specs: list[WorkerSpec] = []
@@ -76,6 +77,7 @@ def worker_specs(
                 model_dir=model_dir(models_root, config.models[item.model]),
                 backend=item.backend,
                 cache_dir=cache_dir,
+                runtime_layer_caching=config.workers.caching(item),
             )
         )
     return specs

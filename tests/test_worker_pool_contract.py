@@ -35,7 +35,7 @@ def _process_pool(tmp_path: Path) -> tuple[WorkerPool, Capabilities]:
         state = tmp_path / configuration_id
         state.mkdir(parents=True)
         factory: EngineFactory = functools.partial(fake_engine.FakeEngine, state)
-        specs.append(WorkerSpec(configuration_id, "fake", factory, state / "model", "GPU", state / "cache"))
+        specs.append(WorkerSpec(configuration_id, "fake", factory, state / "model", "GPU", state / "cache", True))
     return ProcessWorkerPool(specs, chunk_timeout_s=5.0, stop_grace_s=2.0), fake_engine.CAPABILITIES
 
 

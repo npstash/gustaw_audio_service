@@ -209,11 +209,34 @@ def test_a_configuration_with_no_candidate_is_not_found() -> None:
         PARAKEET_NPU: _item(PARAKEET_NPU, "parakeet", "tdt", "NPU"),
         "whisper": _item("whisper", "whisper"),
     }
-    table = Catalog.build(configurations, MODELS, "whisper", FakeWorkerPool({PARAKEET_NPU: PARAKEET_CAPABILITIES}))
+    table = Catalog.build(configurations, MODELS, PARAKEET_NPU, FakeWorkerPool({PARAKEET_NPU: PARAKEET_CAPABILITIES}))
     with pytest.raises(ModelNotFoundError):
         select(table, "whisper", ())
     with pytest.raises(ModelNotFoundError):
-        select(table, "default", ())
+        table.check_model("whisper")
+
+
+def test_build_rejects_auto_or_default_with_no_candidate() -> None:
+    whisper = _item("whisper", "whisper")
+    # default (whisper) has no candidate.
+    configurations = {PARAKEET_NPU: _item(PARAKEET_NPU, "parakeet", "tdt", "NPU"), "whisper": whisper}
+    with pytest.raises(ValueError, match="'default' has no candidate"):
+        Catalog.build(configurations, MODELS, "whisper", FakeWorkerPool({PARAKEET_NPU: PARAKEET_CAPABILITIES}))
+    # No worker configuration: auto has no candidate.
+    with pytest.raises(ValueError, match="'auto' has no candidate"):
+        Catalog.build({"whisper": whisper}, MODELS, "whisper", FakeWorkerPool({}))
+
+
+def test_the_errors_of_model_come_before_the_errors_of_the_labels() -> None:
+    table = catalog()
+    with pytest.raises(ModelNotFoundError):
+        select(table, "whisper-tiny", ("speed",))
+    with pytest.raises(InvalidValueError) as empty:
+        select(table, "", ("speed",))
+    assert empty.value.param == "model"
+    with pytest.raises(InvalidValueError) as label:
+        select(table, "auto", ("speed",), "xx")
+    assert label.value.param == "preferences"
 
 
 def test_build_rejects_a_worker_configuration_with_no_worker() -> None:

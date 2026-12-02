@@ -274,6 +274,14 @@ def _infer(request: InferRequestLike, inputs: Mapping[str, numpy.typing.NDArray[
     return result
 
 
+def compile_config(cache_dir: Path | None) -> dict[str, str]:
+    """Return the compile configuration of each model. CACHE_DIR is in it only with a cache folder."""
+    config = {PERFORMANCE_HINT_PROPERTY: PERFORMANCE_HINT_VALUE}
+    if cache_dir is not None:
+        config[CACHE_DIR_PROPERTY] = str(cache_dir)
+    return config
+
+
 class OpenVinoParakeetModel(ParakeetModelLike):
     """The encoder and the decoder with the joint network, compiled with OpenVINO on one backend.
 
@@ -281,14 +289,14 @@ class OpenVinoParakeetModel(ParakeetModelLike):
     them, with a check at run time.
     """
 
-    def __init__(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
+    def __init__(self, model_dir: Path, backend: str, cache_dir: Path | None) -> None:
         # Import here: the main process does not need openvino. Block its telemetry first.
         block_openvino_telemetry()
         module = importlib.import_module("openvino")
         core: object = module.Core()
         if not isinstance(core, CoreLike):
             raise RuntimeError("openvino.Core does not have the expected functions")
-        config = {CACHE_DIR_PROPERTY: str(cache_dir), PERFORMANCE_HINT_PROPERTY: PERFORMANCE_HINT_VALUE}
+        config = compile_config(cache_dir)
         # The NPU needs static shapes. The GPU gets the same shapes.
         encoder_shapes = {ENCODER_FEATURES_INPUT: [1, MEL_BANDS, ENCODER_FRAMES], ENCODER_LENGTH_INPUT: [1]}
         joint_shapes = {
@@ -369,7 +377,7 @@ class ParakeetProvider(EngineProvider):
     def languages(self, model_dir: Path) -> frozenset[str] | None:
         return PARAKEET_LANGUAGES
 
-    def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
+    def load(self, model_dir: Path, backend: str, cache_dir: Path | None) -> None:
         self._vocabulary = read_vocabulary(model_dir / VOCABULARY_FILE)
         self._model = OpenVinoParakeetModel(model_dir, backend, cache_dir)
 

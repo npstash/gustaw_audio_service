@@ -184,6 +184,8 @@ INVALID_CASES: dict[str, ErrorCase] = {
     "language of no candidate": ({"model": "parakeet", "language": "ja"}, upload(1), 400, "invalid_value", "language"),
     "prompt over MAX_FIELD": ({"model": TURBO, "prompt": "x" * (64 * 1024 + 1)}, upload(1), 400, "invalid_value", "prompt"),
     "unknown model": ({"model": "whisper-tiny"}, upload(1), 404, "model_not_found", "model"),
+    "unknown model and label": ({"model": "whisper-tiny", "preferences": "speed"}, upload(1), 404, "model_not_found", "model"),
+    "empty model and unknown label": ({"model": " ", "preferences": "speed"}, upload(1), 400, "invalid_value", "model"),
     "decode failed": ({"model": TURBO}, BAD, 400, "decode_failed", "file"),
     "too large": ({"model": TURBO}, b"1 1" + b" " * 2046, 413, "upload_too_large", "file"),
 }

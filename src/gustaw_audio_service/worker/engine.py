@@ -29,11 +29,11 @@ class EngineProvider(ABC):
         """
 
     @abstractmethod
-    def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
+    def load(self, model_dir: Path, backend: str, cache_dir: Path | None) -> None:
         """Load the model of model_dir on the backend (GPU or NPU).
 
-        cache_dir is the folder for the compile cache of the engine. An error means that the
-        model did not load.
+        cache_dir is the folder of the OpenVINO model cache (CACHE_DIR). With None, the provider
+        gives no CACHE_DIR to OpenVINO. An error means that the model did not load.
         """
 
     @abstractmethod

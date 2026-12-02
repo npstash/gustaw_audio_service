@@ -41,7 +41,7 @@ def chunk(behaviour: float, samples: int = 1600) -> Audio:
 
 
 def loads(state_dir: Path) -> list[str]:
-    """Return one line for each load: the model folder, the backend, the cache folder and NEO_CACHE_DIR."""
+    """Return one line for each load: the model folder, the backend, the cache folder or "" and NEO_CACHE_DIR."""
     path = state_dir / LOADS_FILE
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
@@ -71,10 +71,11 @@ class FakeEngine(EngineProvider):
     def languages(self, model_dir: Path) -> frozenset[str] | None:
         return LANGUAGES
 
-    def load(self, model_dir: Path, backend: str, cache_dir: Path) -> None:
+    def load(self, model_dir: Path, backend: str, cache_dir: Path | None) -> None:
         number = len(loads(self._state_dir)) + 1
+        cache = "" if cache_dir is None else str(cache_dir)
         with (self._state_dir / LOADS_FILE).open("a", encoding="utf-8") as file:
-            file.write(f"{model_dir}|{backend}|{cache_dir}|{os.environ.get('NEO_CACHE_DIR', '')}\n")
+            file.write(f"{model_dir}|{backend}|{cache}|{os.environ.get('NEO_CACHE_DIR', '')}\n")
         if self._slow_load_from is not None and number >= self._slow_load_from:
             time.sleep(self._load_s)
         if self._fail_load_from is not None and number >= self._fail_load_from:

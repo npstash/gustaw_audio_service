@@ -41,7 +41,8 @@ The service writes one log line for each request to the standard output.
 
 - A configuration fixes some or all of `engine`, `model` and `backend`. A configuration that fixes all three is a worker: one worker process. A configuration with an open part uses the workers that match its fixed parts.
 - Each model has a Hugging Face repository and a full commit ID. A model of a configuration also has `traits` and `max_chunk_s`.
-- `selection.default_config` is the configuration of `model=default`.
+- `selection.default_config` is the configuration of `model=default`. It must have at least one candidate worker. The file must have at least one worker.
+- `workers.runtime_layer_caching` turns the OpenVINO model cache on or off for each worker. A worker configuration can replace it with its own `runtime_layer_caching`. A configuration with an open part cannot have this key. See "Compile caches".
 
 The service uses the first file of this list:
 
@@ -61,6 +62,15 @@ The environment variable `GUSTAW_AUDIO_SERVICE_MODELS_DIR` sets the models folde
 Each model goes into a folder with the name of its key in `models`. After a complete download, the file `.revision` in that folder holds the commit ID. The download skips a model with the same commit ID in this file. If a download fails, the command stops with exit code 1.
 
 If `HF_HOME` is not set, `run.sh download` sets it to `.local_assets/huggingface/`. In the image, `HF_HOME` is `/home/gustaw_audio_service/.cache/gustaw_audio_service/huggingface`.
+
+## Compile caches
+
+The cache folder is the parent folder of the models folder. It holds two compile caches:
+
+- `openvino_cache/`: the OpenVINO model cache (`CACHE_DIR`). Only a worker with `runtime_layer_caching` on uses it.
+- `neo_compiler_cache/`: the compiler cache of the GPU driver (`NEO_CACHE_DIR`). Each worker sets it, if the variable is not set. `runtime_layer_caching` has no effect on it.
+
+In `config/config.yaml`, `parakeet-gpu` has the OpenVINO model cache off. OpenVINO gives wrong Parakeet encoder outputs on the GPU from this cache ([DESIGN.md](sdd/DESIGN.md), section 11). After an update of OpenVINO, set `runtime_layer_caching: true` on `parakeet-gpu` and run `./run.sh test -m target_nuc15` on the target host. `tests/test_openvino_cache_target.py` then checks that a new process gives the same text from the cache.
 
 ## Temporary audio folder
 
@@ -136,7 +146,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/worker/parakeet.py` | The engine provider `parakeet`: the encoder, the greedy TDT decode, the words and the segments. |
 | `src/gustaw_audio_service/worker/parakeet_features.py` | The mel features of Parakeet with NumPy. |
 | `src/gustaw_audio_service/worker/messages.py` | The messages on the pipe. |
-| `src/gustaw_audio_service/worker/process.py` | The worker loop and the compile caches. |
+| `src/gustaw_audio_service/worker/process.py` | The worker loop and the compile caches of each worker. |
 | `tests/fake_engine.py` | The fake engine provider of the tests. |
 | `tests/fake_ffmpeg.py` | The fake ffmpeg command of the tests. |
 | `tests/fake_vad.py` | The fake voice activity detector of the tests. |
