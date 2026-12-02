@@ -65,7 +65,7 @@ def test_serve_opens_after_the_load_and_stops_cleanly(tmp_path: Path) -> None:
         async with aiohttp.ClientSession() as session:
             async with session.get(f"{base}/v1/models") as response:
                 assert response.status == 200
-                assert [entry["id"] for entry in (await response.json())["data"]] == [TURBO, LARGE, "auto"]
+                assert [entry["id"] for entry in (await response.json())["data"]] == [TURBO, LARGE, "whisper", "auto", "default"]
             form = aiohttp.FormData()
             form.add_field("file", upload(1), filename="a.wav")
             form.add_field("model", TURBO)

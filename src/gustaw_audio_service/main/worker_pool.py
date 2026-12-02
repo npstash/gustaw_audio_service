@@ -12,7 +12,7 @@ from gustaw_audio_service.shared import Audio, Capabilities, ChunkResult
 
 
 class WorkerPool(ABC):
-    """One worker for each configuration with a backend. Each worker runs one chunk at a time.
+    """One worker for each worker configuration. Each worker runs one chunk at a time.
 
     Use the functions in the event loop of the main process. No function blocks the loop.
     """

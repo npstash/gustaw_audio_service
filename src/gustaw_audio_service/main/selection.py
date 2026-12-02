@@ -1,57 +1,171 @@
-"""The selection: the configuration, the backends and the class of a request (DESIGN, section 6.1.2).
+"""The selection: the worker and the class of a request (DESIGN, section 6.1.2).
 
-The input is the form field `model` and the ordered preference labels. The output gives each
-backend that the request can use, with the configuration of the worker on that backend.
+The field model gives the candidates: the workers that match the fixed parts of a
+configuration. A chain of filters then keeps one candidate: the language, the preference labels
+from left to right, the prompt and the tie.
 """
 from __future__ import annotations
 
 import enum
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 
-from gustaw_audio_service.config import PREFERENCE_LABELS, EngineConfig, SelectionConfig
+from gustaw_audio_service.config import FIXED_LABELS, EngineConfig, ModelSource
 from gustaw_audio_service.main.errors import InvalidValueError, ModelNotFoundError
+from gustaw_audio_service.main.worker_pool import WorkerPool
+from gustaw_audio_service.shared import Capabilities
 
-# The value of the field model that lets the service select the configuration.
+# The value of the field model that fixes no part of a configuration.
 AUTO: str = "auto"
-PERFORMANCE: str = "performance"
-QUALITY: str = "quality"
+# The value of the field model for the configuration DEFAULT_CONFIG.
+DEFAULT: str = "default"
+PRIORITY: str = "priority"
 BACKGROUND: str = "background"
+LANGUAGE_DETECTION: str = "language_detection"
 GPU: str = "GPU"
 NPU: str = "NPU"
+CPU: str = "CPU"
 # The slots of the chunk scheduler, in the order that the scheduler fills them.
 BACKEND_ORDER: tuple[str, ...] = (GPU, NPU)
-FAST: str = "fast"
-ACCURATE: str = "accurate"
+# The backends from the fastest to the slowest. No engine runs on the CPU.
+BACKEND_SPEED_ORDER: tuple[str, ...] = (GPU, NPU, CPU)
 
 
 class RequestClass(enum.Enum):
-    """The class of a request. The speed label gives it."""
+    """The class of a request. The first of the labels priority and background gives it."""
 
-    PERFORMANCE = "performance"
+    PRIORITY = "priority"
     NORMAL = "normal"
     BACKGROUND = "background"
+
+
+@dataclass(frozen=True)
+class Worker:
+    """A worker configuration with the values of its model and of the worker pool.
+
+    languages is None if the model accepts each language.
+    """
+
+    configuration_id: str
+    engine: str
+    model: str
+    backend: str
+    # The traits of the model, in the order of the configuration file.
+    traits: tuple[str, ...]
+    max_chunk_s: float
+    capabilities: Capabilities
+    languages: frozenset[str] | None
 
 
 @dataclass(frozen=True)
 class Selection:
     """The result of the selection.
 
-    model_id is the value of the field model. engine and model are the engine and the model key
-    of the selected configuration. workers maps each backend that the request can use to the
-    configuration ID of its worker, in the order of BACKEND_ORDER. max_chunk_s is the maximum
-    chunk length of these configurations.
+    model_id is the value of the field model. worker is the worker of each chunk of the request.
+    max_chunk_s is the maximum chunk length of the model of the worker.
     """
 
     model_id: str
-    engine: str
-    model: str
+    worker: Worker
     request_class: RequestClass
-    workers: Mapping[str, str]
-    max_chunk_s: float
+
+    @property
+    def configuration_id(self) -> str:
+        return self.worker.configuration_id
+
+    @property
+    def backend(self) -> str:
+        return self.worker.backend
+
+    @property
+    def max_chunk_s(self) -> float:
+        return self.worker.max_chunk_s
 
 
-def parse_preferences(value: str | None) -> tuple[str, ...]:
+def _speed(worker: Worker) -> int:
+    """Return the position of the backend of the worker in BACKEND_SPEED_ORDER: 0 is the fastest."""
+    if worker.backend in BACKEND_SPEED_ORDER:
+        return BACKEND_SPEED_ORDER.index(worker.backend)
+    return len(BACKEND_SPEED_ORDER)
+
+
+@dataclass(frozen=True)
+class Catalog:
+    """The configurations, the workers in the order of the configuration file, DEFAULT_CONFIG and the known labels."""
+
+    configurations: Mapping[str, EngineConfig]
+    workers: tuple[Worker, ...]
+    default_config: str
+    labels: frozenset[str]
+
+    @classmethod
+    def build(
+        cls,
+        configurations: Mapping[str, EngineConfig],
+        models: Mapping[str, ModelSource],
+        default_config: str,
+        pool: WorkerPool,
+    ) -> Catalog:
+        """Make the catalog.
+
+        Raise ValueError for a worker configuration with no worker in the pool, and for a model
+        of a worker with no traits or no max_chunk_s.
+        """
+        known = set(pool.configuration_ids)
+        workers: list[Worker] = []
+        for item in configurations.values():
+            # A configuration with an open part has no worker.
+            if item.engine is None or item.model is None or item.backend is None:
+                continue
+            if item.id not in known:
+                raise ValueError(f"the worker pool has no worker for the configuration {item.id!r}")
+            model = models[item.model]
+            if model.traits is None or model.max_chunk_s is None:
+                raise ValueError(f"the model {item.model!r} has no traits or no max_chunk_s")
+            workers.append(
+                Worker(
+                    configuration_id=item.id,
+                    engine=item.engine,
+                    model=item.model,
+                    backend=item.backend,
+                    traits=model.traits,
+                    max_chunk_s=model.max_chunk_s,
+                    capabilities=pool.capabilities(item.id),
+                    languages=pool.languages(item.id),
+                )
+            )
+        traits = {trait for model in models.values() for trait in (model.traits or ())}
+        return cls(configurations, tuple(workers), default_config, frozenset(FIXED_LABELS | traits))
+
+    def configuration(self, model_id: str) -> EngineConfig | None:
+        """Return the configuration of the value of model: None for auto, else ModelNotFoundError if it is unknown."""
+        if not model_id:
+            raise InvalidValueError("the field model is missing", "model")
+        if model_id == AUTO:
+            return None
+        item = self.configurations.get(self.default_config if model_id == DEFAULT else model_id)
+        if item is None:
+            raise ModelNotFoundError(model_id)
+        return item
+
+    def candidates(self, model_id: str) -> tuple[Worker, ...]:
+        """Return the workers that match the fixed parts of the configuration of model, in the order of the file.
+
+        Raise InvalidValueError for an empty model and ModelNotFoundError for an unknown model.
+        """
+        item = self.configuration(model_id)
+        if item is None:
+            return self.workers
+        return tuple(
+            worker
+            for worker in self.workers
+            if item.engine in (None, worker.engine)
+            and item.model in (None, worker.model)
+            and item.backend in (None, worker.backend)
+        )
+
+
+def parse_preferences(value: str | None, known: Collection[str]) -> tuple[str, ...]:
     """Return the labels of the form field preferences, in their order.
 
     The labels are separated by commas. The white space around a label has no effect. No value
@@ -60,104 +174,82 @@ def parse_preferences(value: str | None) -> tuple[str, ...]:
     if value is None or not value.strip():
         return ()
     labels = tuple(item.strip() for item in value.split(","))
-    check_labels(labels)
+    check_labels(labels, known)
     return labels
 
 
-def check_labels(labels: Sequence[str]) -> None:
-    """Raise InvalidValueError for a label that is not a preference label."""
+def check_labels(labels: Sequence[str], known: Collection[str]) -> None:
+    """Raise InvalidValueError for a label that is not a known label."""
     for label in labels:
-        if label not in PREFERENCE_LABELS:
+        if label not in known:
             raise InvalidValueError(f"the preference label {label!r} is not known", "preferences")
 
 
 def request_class(labels: Sequence[str]) -> RequestClass:
-    """Return the class of the labels. The label performance at any place gives a performance request."""
-    if PERFORMANCE in labels:
-        return RequestClass.PERFORMANCE
-    if BACKGROUND in labels:
-        return RequestClass.BACKGROUND
+    """Return the class of the labels: the first of priority and background, else normal."""
+    for label in labels:
+        if label == PRIORITY:
+            return RequestClass.PRIORITY
+        if label == BACKGROUND:
+            return RequestClass.BACKGROUND
     return RequestClass.NORMAL
 
 
-def wants_accurate(labels: Sequence[str]) -> bool:
-    """Return True if quality comes before performance, or if quality is present and performance is not."""
-    if QUALITY not in labels:
-        return False
-    return PERFORMANCE not in labels or labels.index(QUALITY) < labels.index(PERFORMANCE)
+def _label_filter(label: str) -> Callable[[Sequence[Worker]], list[Worker]]:
+    """Return the filter of a known label."""
+
+    def by_speed(fastest: bool) -> Callable[[Sequence[Worker]], list[Worker]]:
+        def keep(candidates: Sequence[Worker]) -> list[Worker]:
+            speeds = [_speed(worker) for worker in candidates]
+            if not speeds:
+                return []
+            wanted = min(speeds) if fastest else max(speeds)
+            return [worker for worker in candidates if _speed(worker) == wanted]
+
+        return keep
+
+    if label == PRIORITY:
+        return by_speed(True)
+    if label == BACKGROUND:
+        return by_speed(False)
+    if label == LANGUAGE_DETECTION:
+        return lambda candidates: [worker for worker in candidates if worker.capabilities.language_detection]
+    return lambda candidates: [worker for worker in candidates if label in worker.traits]
 
 
-def _workers(configurations: Mapping[str, EngineConfig], engine: str, model: str) -> dict[str, str]:
-    """Return each backend with a worker of the engine and the model, and the first configuration ID of it."""
-    found: dict[str, str] = {}
-    for item in configurations.values():
-        if item.engine == engine and item.model == model and item.backend is not None:
-            found.setdefault(item.backend, item.id)
-    return {backend: found[backend] for backend in BACKEND_ORDER if backend in found}
-
-
-def _class_backends(workers: Mapping[str, str], selected: RequestClass) -> dict[str, str]:
-    """Limit the workers to the backends of the class (DESIGN, section 6.1.2, "Backend").
-
-    A performance request uses each backend. A normal request uses the GPU, and a background
-    request the NPU. If the configuration has no worker on that backend, the request uses the
-    backends of its configuration.
-    """
-    if selected is RequestClass.PERFORMANCE:
-        return dict(workers)
-    preferred = GPU if selected is RequestClass.NORMAL else NPU
-    if preferred in workers:
-        return {preferred: workers[preferred]}
-    return dict(workers)
+def _tie(candidates: Sequence[Worker]) -> Worker:
+    """Return the candidate with the most capabilities, then the fastest backend, then the first in the list."""
+    return min(
+        enumerate(candidates),
+        key=lambda item: (-len(item[1].capabilities.names()), _speed(item[1]), item[0]),
+    )[1]
 
 
 def select(
-    configurations: Mapping[str, EngineConfig],
-    defaults: SelectionConfig,
+    catalog: Catalog,
     model_id: str,
     labels: Sequence[str],
+    language: str | None = None,
+    prompt: str | None = None,
 ) -> Selection:
-    """Return the selection of a request with the field model and the ordered preference labels.
+    """Return the selection of a request (DESIGN, section 6.1.2).
 
-    Raise InvalidValueError for an empty model, an unknown label, and for quality with a
-    configuration ID. Raise ModelNotFoundError for a model that is not auto and not a
-    configuration, and for a selected model with no worker.
+    Raise InvalidValueError for an unknown label, an empty model and a language that no
+    candidate knows. Raise ModelNotFoundError for an unknown model and for a configuration
+    with no candidate.
     """
-    check_labels(labels)
-    if not model_id:
-        raise InvalidValueError("the field model is missing", "model")
-    if model_id == AUTO:
-        if not labels:
-            labels = defaults.default_preferences
-        engine_items = [item for item in configurations.values() if item.engine == defaults.default_engine]
-        quality = ACCURATE if wants_accurate(labels) else FAST
-        # An engine with only one quality ignores the label quality.
-        chosen = [item for item in engine_items if item.quality == quality] or engine_items
-        if not chosen:
-            raise ModelNotFoundError(model_id)
-        engine, model = chosen[0].engine, chosen[0].model
-        workers = _workers(configurations, engine, model)
-    else:
-        item = configurations.get(model_id)
-        if item is None:
-            raise ModelNotFoundError(model_id)
-        if QUALITY in labels:
-            raise InvalidValueError("the label quality is not allowed with a configuration ID", "preferences")
-        engine, model = item.engine, item.model
-        if item.backend is not None:
-            workers = {item.backend: item.id}
-        else:
-            workers = _workers(configurations, engine, model)
-    if not workers:
+    check_labels(labels, catalog.labels)
+    candidates = list(catalog.candidates(model_id))
+    if not candidates:
         raise ModelNotFoundError(model_id)
-    selected = request_class(labels)
-    used = _class_backends(workers, selected)
-    max_chunk_s = min(configurations[configuration_id].max_chunk_s for configuration_id in used.values())
-    return Selection(
-        model_id=model_id,
-        engine=engine,
-        model=model,
-        request_class=selected,
-        workers=used,
-        max_chunk_s=max_chunk_s,
-    )
+    # The filter language is never skipped.
+    if language is not None:
+        candidates = [worker for worker in candidates if worker.languages is None or language in worker.languages]
+        if not candidates:
+            raise InvalidValueError(f"no worker of the model {model_id!r} knows the language {language!r}", "language")
+    # A filter whose output is empty is skipped.
+    for label in labels:
+        candidates = _label_filter(label)(candidates) or candidates
+    if prompt:
+        candidates = [worker for worker in candidates if worker.capabilities.prompt] or candidates
+    return Selection(model_id=model_id, worker=_tie(candidates), request_class=request_class(labels))

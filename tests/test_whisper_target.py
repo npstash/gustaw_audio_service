@@ -25,6 +25,7 @@ def test_whisper_loads_on_the_gpu_and_transcribes(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv(NEO_CACHE_ENV, os.environ.get(NEO_CACHE_ENV, ""))
     config = load_config()
     configuration = config.configurations[CONFIGURATION_ID]
+    assert configuration.model is not None
     root = models_dir()
     model = config.models[configuration.model]
     assert is_present(root, model), f"{model.name} is not in {root}: run ./run.sh download"

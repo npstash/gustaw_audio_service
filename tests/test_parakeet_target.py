@@ -57,7 +57,7 @@ def test_parakeet_loads_and_transcribes(configuration_id: str, monkeypatch: pyte
     monkeypatch.setenv(NEO_CACHE_ENV, os.environ.get(NEO_CACHE_ENV, ""))
     config = load_config()
     configuration = config.configurations[configuration_id]
-    assert configuration.backend is not None
+    assert configuration.backend is not None and configuration.model is not None
     root = models_dir()
     model = config.models[configuration.model]
     assert is_present(root, model), f"{model.name} is not in {root}: run ./run.sh download"

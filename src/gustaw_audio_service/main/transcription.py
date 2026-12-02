@@ -71,7 +71,7 @@ class RequestHandle(ABC):
     @property
     @abstractmethod
     def configurations(self) -> Sequence[str]:
-        """Return the ID of each configuration that gave a chunk result, in the order of the first result."""
+        """Return a list with one item: the configuration ID of the worker of the request."""
 
     @property
     @abstractmethod
@@ -106,12 +106,11 @@ class TranscriptionService(ABC):
 
     @abstractmethod
     async def submit(self, upload: bytes, form: TranscriptionForm) -> RequestHandle:
-        """Select the configuration, add the request to the request list and start its decode.
+        """Select the worker, add the request to the request list and start its decode.
 
         Return at once, before the decode. Raise InvalidValueError or ModelNotFoundError for
-        the fields, also InvalidValueError for a language that a configuration of the request
-        does not accept, and RequestListFullError if the request list is full. Raise RuntimeError
-        after close.
+        the fields, also InvalidValueError for a language that no candidate accepts, and
+        RequestListFullError if the request list is full. Raise RuntimeError after close.
         """
 
     @abstractmethod

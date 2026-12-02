@@ -75,7 +75,7 @@ class Splitter(ABC):
     async def split(self, audio: DecodedAudio, max_chunk_s: float) -> tuple[Chunk, ...]:
         """Return the chunks of the audio, in the order of the audio, for the maximum chunk length in seconds.
 
-        max_chunk_s is max_chunk_s of the configuration of the request. The caller must not close
+        max_chunk_s is max_chunk_s of the model of the worker of the request. The caller must not close
         the audio before the call returns. Raise ValueError for a maximum that is not valid, also
         for audio that is not longer than the maximum.
         """

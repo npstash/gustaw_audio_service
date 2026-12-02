@@ -13,8 +13,8 @@ Open work and open issues. Check an item when its work is committed. The steps a
 
 ## Step 8: Parakeet
 
-- [ ] 7a. Engine provider `parakeet` on the GPU and the NPU, with word times (DESIGN, section 5.2).
-- [ ] 7b. Configuration with no backend: chunks of one request on both backends (DESIGN, sections 6.1.1, 6.1.3).
+- [x] 7a. Engine provider `parakeet` on the GPU and the NPU, with word times (DESIGN, section 5.2).
+- [x] 7b. One worker for each request, the selection with a chain of filters, the configuration format with the traits of each model, and the class priority (DESIGN, sections 6.1.1, 6.1.2, 6.1.3, 8.2).
 
 ## Step 9: speakers
 

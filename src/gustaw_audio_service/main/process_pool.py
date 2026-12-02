@@ -1,4 +1,4 @@
-"""The worker pool with one worker process for each configuration with a backend (DESIGN, section 6.2.3).
+"""The worker pool with one worker process for each worker configuration (DESIGN, section 6.2.3).
 
 Each worker is a process of the spawn start method with one pipe. The blocking calls on the pipe
 and on the process run in threads of the event loop: the loop does not wait for them.
@@ -57,7 +57,7 @@ def worker_specs(
     cache_root: Path | None = None,
     registry: Mapping[str, EngineFactory] = ENGINE_PROVIDERS,
 ) -> list[WorkerSpec]:
-    """Return one worker for each configuration with a backend, in the order of the configuration file.
+    """Return one worker for each worker configuration, in the order of the configuration file.
 
     cache_root is the cache folder of the service for the compile caches. The default is the
     parent folder of models_root. Raise UnknownEngineError for an engine with no provider.
@@ -65,7 +65,8 @@ def worker_specs(
     cache_dir = models_root.parent if cache_root is None else cache_root
     specs: list[WorkerSpec] = []
     for item in config.configurations.values():
-        if item.backend is None:
+        # A configuration with an open part has no worker.
+        if item.engine is None or item.model is None or item.backend is None:
             continue
         specs.append(
             WorkerSpec(

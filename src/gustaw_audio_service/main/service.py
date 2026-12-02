@@ -1,8 +1,9 @@
 """The transcription of one request from its acceptance to its result (DESIGN, sections 6.1.3 and 6.2.6).
 
-submit selects the configuration and adds the request to the request list. A task of the request
+submit selects the worker and adds the request to the request list. A task of the request
 decodes and splits the audio. The chunk scheduler then gives each free slot a chunk. Each chunk
-runs on the worker pool in a task. After the last chunk result, the merger gives the transcript.
+runs on the worker of its request in a task, one chunk of a request at a time. After the last
+chunk result, the merger gives the transcript.
 The decoded audio is closed when the request ends: done, failed or cancelled.
 """
 from __future__ import annotations
@@ -11,20 +12,19 @@ import asyncio
 import dataclasses
 from collections.abc import Mapping, Sequence
 
-from gustaw_audio_service.config import Config, EngineConfig, SelectionConfig
+from gustaw_audio_service.config import Config, EngineConfig, ModelSource
 from gustaw_audio_service.main.chunks import Chunk
 from gustaw_audio_service.main.clock import Clock, LoopClock
 from gustaw_audio_service.main.decoder import DecodeError, Decoder
 from gustaw_audio_service.main.errors import (
     DecodeFailedError,
-    InvalidValueError,
     RequestCancelledError,
     RequestChunkFailedError,
 )
 from gustaw_audio_service.main.merger import Merger, MergeWarning, Transcript
 from gustaw_audio_service.main.requests import Phase, Request, RequestList
 from gustaw_audio_service.main.scheduler import ChunkScheduler
-from gustaw_audio_service.main.selection import BACKEND_ORDER, Selection, parse_preferences, select
+from gustaw_audio_service.main.selection import BACKEND_ORDER, Catalog, Selection, parse_preferences, select
 from gustaw_audio_service.main.splitter import Splitter
 from gustaw_audio_service.main.transcription import (
     RequestHandle,
@@ -35,7 +35,7 @@ from gustaw_audio_service.main.transcription import (
 from gustaw_audio_service.main.worker_pool import WorkerPool
 from gustaw_audio_service.shared import Audio, ChunkFailedError, ChunkResult, FailureReason
 
-# The code of the warning for a prompt that a configuration of the request does not support.
+# The code of the warning for a prompt that the worker of the request does not support.
 PROMPT_IGNORED: str = "prompt_ignored"
 
 
@@ -66,7 +66,7 @@ class _Handle(RequestHandle):
 
     @property
     def configurations(self) -> Sequence[str]:
-        return tuple(self._request.configurations)
+        return (self._request.selection.configuration_id,)
 
     @property
     def error(self) -> Exception | None:
@@ -93,14 +93,16 @@ class _Handle(RequestHandle):
 class ScheduledTranscriptionService(TranscriptionService):
     """The service with one request list and one chunk scheduler over the worker pool.
 
-    configurations are the allowed configurations. Each configuration with a backend must have a
-    worker of the pool, else ValueError. grace_s is PERFORMANCE_PREFERENCE_REQUEST_GRACE.
+    configurations are the allowed configurations, and models the models of the configuration file.
+    Each worker configuration must have a worker of the pool, else ValueError. default_config is
+    DEFAULT_CONFIG, and grace_s is PRIORITY_GRACE.
     """
 
     def __init__(
         self,
         configurations: Mapping[str, EngineConfig],
-        defaults: SelectionConfig,
+        models: Mapping[str, ModelSource],
+        default_config: str,
         requests: RequestList,
         grace_s: float,
         decoder: Decoder,
@@ -109,8 +111,7 @@ class ScheduledTranscriptionService(TranscriptionService):
         pool: WorkerPool,
         clock: Clock | None = None,
     ) -> None:
-        self._configurations = configurations
-        self._defaults = defaults
+        self._catalog = Catalog.build(configurations, models, default_config, pool)
         self._requests = requests
         self._clock = clock if clock is not None else LoopClock()
         self._scheduler = ChunkScheduler(requests, grace_s, self._clock)
@@ -118,10 +119,6 @@ class ScheduledTranscriptionService(TranscriptionService):
         self._splitter = splitter
         self._merger = merger
         self._pool = pool
-        workers = set(pool.configuration_ids)
-        for item in configurations.values():
-            if item.backend is not None and item.id not in workers:
-                raise ValueError(f"the worker pool has no worker for the configuration {item.id!r}")
         self._tasks: set[asyncio.Task[None]] = set()
         self._prepare_tasks: dict[Request, asyncio.Task[None]] = {}
         self._grace_timer: asyncio.Task[None] | None = None
@@ -142,11 +139,10 @@ class ScheduledTranscriptionService(TranscriptionService):
         """Make the service with the values of the configuration file."""
         return cls(
             configurations=config.configurations,
-            defaults=config.selection,
-            requests=RequestList(
-                config.requests.limit, config.requests.non_performance_limit, config.requests.retry_after_s
-            ),
-            grace_s=config.scheduler.performance_preference_request_grace_s,
+            models=config.models,
+            default_config=config.selection.default_config,
+            requests=RequestList(config.requests.limit, config.requests.non_priority_limit, config.requests.retry_after_s),
+            grace_s=config.scheduler.priority_grace_s,
             decoder=decoder,
             splitter=splitter,
             merger=merger,
@@ -163,6 +159,11 @@ class ScheduledTranscriptionService(TranscriptionService):
     def scheduler(self) -> ChunkScheduler:
         return self._scheduler
 
+    @property
+    def catalog(self) -> Catalog:
+        """Return the configurations and the workers of the selection."""
+        return self._catalog
+
     def _task(self, task: asyncio.Task[None]) -> asyncio.Task[None]:
         """Hold a reference to the task until it ends."""
         self._tasks.add(task)
@@ -172,23 +173,11 @@ class ScheduledTranscriptionService(TranscriptionService):
     async def submit(self, upload: bytes, form: TranscriptionForm) -> RequestHandle:
         if self._closed:
             raise RuntimeError("the service is closed")
-        labels = parse_preferences(form.preferences)
-        selection = select(self._configurations, self._defaults, form.model, labels)
-        self._check_language(selection, form.language)
+        labels = parse_preferences(form.preferences, self._catalog.labels)
+        selection = select(self._catalog, form.model, labels, form.language, form.prompt)
         request = self._requests.add(selection, form.language, form.prompt)
         self._prepare_tasks[request] = self._task(asyncio.create_task(self._prepare(request, upload)))
         return _Handle(self, request)
-
-    def _check_language(self, selection: Selection, language: str | None) -> None:
-        """Raise InvalidValueError if a configuration of the selection does not accept the language."""
-        if language is None:
-            return
-        for configuration_id in dict.fromkeys(selection.workers.values()):
-            known = self._pool.languages(configuration_id)
-            if known is not None and language not in known:
-                raise InvalidValueError(
-                    f"the configuration {configuration_id!r} does not know the language {language!r}", "language"
-                )
 
     async def _prepare(self, request: Request, upload: bytes) -> None:
         """Decode and split the audio of the request. The request is then ready for the scheduler."""
@@ -246,7 +235,7 @@ class ScheduledTranscriptionService(TranscriptionService):
 
     def _start_chunk(self, backend: str, request: Request) -> None:
         chunk = request.pending.popleft()
-        configuration_id = request.selection.workers[backend]
+        configuration_id = request.selection.configuration_id
         try:
             if request.audio is None:
                 raise RuntimeError("the request has no audio")
@@ -271,20 +260,17 @@ class ScheduledTranscriptionService(TranscriptionService):
         # No chunk starts before each change of this end is done: a dispatch then sees the final state.
         self._dispatching = True
         try:
-            self._chunk_ended(backend, request, chunk, configuration_id, outcome)
+            self._chunk_ended(backend, request, chunk, outcome)
         finally:
             self._dispatching = False
         self._dispatch()
 
-    def _chunk_ended(
-        self, backend: str, request: Request, chunk: Chunk, configuration_id: str, outcome: ChunkResult | Exception
-    ) -> None:
+    def _chunk_ended(self, backend: str, request: Request, chunk: Chunk, outcome: ChunkResult | Exception) -> None:
         self._scheduler.end(backend, request)
         if isinstance(outcome, ChunkResult):
             if request.active:
+                # One chunk of a request runs at a time: the results arrive in the order of the chunks.
                 request.results.append((chunk, outcome))
-                if configuration_id not in request.configurations:
-                    request.configurations.append(configuration_id)
                 if not request.pending and request.running == 0:
                     self._complete(request)
         else:
@@ -296,18 +282,18 @@ class ScheduledTranscriptionService(TranscriptionService):
                 self._fail(request, outcome)
 
     def _fail_waiting_for(self, failure: ChunkFailedError) -> None:
-        """Fail each ready request whose chunks that did not start can use only the worker of the failure."""
+        """Fail each ready request of the worker of the failure."""
         configuration_id = failure.configuration_id
         for request in self._requests.requests:
-            if request.ready and request.pending and set(request.selection.workers.values()) == {configuration_id}:
+            if request.ready and request.selection.configuration_id == configuration_id:
                 error = ChunkFailedError(configuration_id, FailureReason.LOAD_FAILED, failure.detail, 0)
                 self._fail(request, RequestChunkFailedError(error))
 
     def _complete(self, request: Request) -> None:
         try:
             transcript = self._merger.merge(request.results)
-            if request.prompt and any(not self._pool.capabilities(item).prompt for item in request.configurations):
-                warning = MergeWarning(PROMPT_IGNORED, "a configuration of the request does not support the prompt")
+            if request.prompt and not request.selection.worker.capabilities.prompt:
+                warning = MergeWarning(PROMPT_IGNORED, "the worker of the request does not support the prompt")
                 transcript = dataclasses.replace(transcript, warnings=(*transcript.warnings, warning))
         except Exception as error:
             self._fail(request, error)

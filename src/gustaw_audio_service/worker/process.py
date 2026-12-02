@@ -40,7 +40,7 @@ EXIT_PROTOCOL_ERROR: int = 2
 
 @dataclass(frozen=True)
 class WorkerSpec:
-    """The worker of one configuration with a backend. The spawn start method pickles it."""
+    """The worker of one worker configuration. The spawn start method pickles it."""
 
     configuration_id: str
     engine: str

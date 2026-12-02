@@ -45,12 +45,12 @@ class Request:
         self.chunks_total: int | None = None
         # The chunks that did not start, in the order of the audio.
         self.pending: deque[Chunk] = deque()
-        # The number of chunks of this request that run on a slot. It counts also after the end.
+        # The number of chunks of this request that run on its slot: 0 or 1. It counts also after the end.
         self.running = 0
         # True after the first chunk of this request started on a slot.
         self.started = False
+        # The chunk results in the order of the chunks.
         self.results: list[tuple[Chunk, ChunkResult]] = []
-        self.configurations: list[str] = []
         self.transcript: Transcript | None = None
         self.error: Exception | None = None
         self.ended = asyncio.Event()
@@ -82,13 +82,13 @@ class Request:
 
 
 class RequestList:
-    """The accepted requests in the order of acceptance, with REQUEST_LIMIT and NON_PERFORMANCE_REQUEST_LIMIT."""
+    """The accepted requests in the order of acceptance, with REQUEST_LIMIT and NON_PRIORITY_REQUEST_LIMIT."""
 
-    def __init__(self, limit: int, non_performance_limit: int, retry_after_s: int) -> None:
-        if limit < 1 or not 0 <= non_performance_limit <= limit:
+    def __init__(self, limit: int, non_priority_limit: int, retry_after_s: int) -> None:
+        if limit < 1 or not 0 <= non_priority_limit <= limit:
             raise ValueError("the limits of the request list are not valid")
         self._limit = limit
-        self._non_performance_limit = non_performance_limit
+        self._non_priority_limit = non_priority_limit
         self._retry_after_s = retry_after_s
         self._requests: list[Request] = []
         self._numbers = 0
@@ -105,9 +105,9 @@ class RequestList:
         """Accept a request. Raise RequestListFullError if a limit does not allow it."""
         if len(self._requests) >= self._limit:
             raise RequestListFullError(self._retry_after_s)
-        if selection.request_class is not RequestClass.PERFORMANCE:
-            others = sum(1 for item in self._requests if item.request_class is not RequestClass.PERFORMANCE)
-            if others >= self._non_performance_limit:
+        if selection.request_class is not RequestClass.PRIORITY:
+            others = sum(1 for item in self._requests if item.request_class is not RequestClass.PRIORITY)
+            if others >= self._non_priority_limit:
                 raise RequestListFullError(self._retry_after_s)
         self._numbers += 1
         request = Request(self._numbers, selection, language, prompt)

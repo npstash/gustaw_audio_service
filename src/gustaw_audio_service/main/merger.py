@@ -73,9 +73,9 @@ class Merger(ABC):
     def merge(self, results: Sequence[tuple[Chunk, ChunkResult]]) -> Transcript:
         """Return the transcript of the chunk results.
 
-        results holds each chunk of the request with its result, in any order. The times of each
-        result are from the start of its chunk. Raise ValueError if results is empty, or if the
-        indices of the chunks are not 0 to the number of chunks minus 1.
+        results holds each chunk of the request with its result, in the order of the chunks. The
+        times of each result are from the start of its chunk. Raise ValueError if results is
+        empty, or if the indices of the chunks are not 0 to the number of chunks minus 1 in this order.
         """
 
 
@@ -184,11 +184,11 @@ class OverlapMerger(Merger):
         return overlap_start, overlap_start
 
     def merge(self, results: Sequence[tuple[Chunk, ChunkResult]]) -> Transcript:
-        ordered = sorted(results, key=lambda item: item[0].index)
+        ordered = list(results)
         if not ordered:
             raise ValueError("no chunk results")
         if [chunk.index for chunk, _ in ordered] != list(range(len(ordered))):
-            raise ValueError("the chunk indices must be 0 to the number of chunks minus 1")
+            raise ValueError("the chunk indices must be 0 to the number of chunks minus 1, in this order")
         segments: list[TranscriptSegment] = []
         words: list[TranscriptWord] = []
         each_has_words = True

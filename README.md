@@ -27,15 +27,21 @@ The API follows the OpenAI transcription API, with added fields. The operations 
 | `POST /v1/audio/jobs` | The same form. The answer is `202` with the job. |
 | `GET /v1/audio/jobs/{id}` | The state and the result of a job. |
 | `DELETE /v1/audio/jobs/{id}` | Cancel and remove a job. |
-| `GET /v1/models` | The configurations and `auto`. |
+| `GET /v1/models` | The workers, the configurations with open parts, `auto` and `default`, each with its candidates. |
 
-Example: `curl -F file=@clip.wav -F model=auto http://127.0.0.1:38445/v1/audio/transcriptions`.
+Example: `curl -F file=@clip.wav -F model=auto -F preferences=priority http://127.0.0.1:38445/v1/audio/transcriptions`.
+
+`model` is a configuration ID, `auto` (each worker) or `default` (the configuration `selection.default_config`). The labels of `preferences` filter the candidates from left to right: `priority`, `background`, `language_detection` and each trait of a model, e.g. `fast`, `accurate`, `no_hallucination`. The selection is in [DESIGN.md](sdd/DESIGN.md), section 6.1.2.
 
 The service writes one log line for each request to the standard output.
 
 ## Configuration
 
-`config/config.yaml` holds the default values and the models. Each model has a Hugging Face repository and a full commit ID. The keys are in [DESIGN.md](sdd/DESIGN.md), section 8.2.
+`config/config.yaml` holds the default values, the configurations and the models. The keys are in [DESIGN.md](sdd/DESIGN.md), section 8.2.
+
+- A configuration fixes some or all of `engine`, `model` and `backend`. A configuration that fixes all three is a worker: one worker process. A configuration with an open part uses the workers that match its fixed parts.
+- Each model has a Hugging Face repository and a full commit ID. A model of a configuration also has `traits` and `max_chunk_s`.
+- `selection.default_config` is the configuration of `model=default`.
 
 The service uses the first file of this list:
 
@@ -103,7 +109,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/shared.py` | The value types and the errors of the main process and the worker: audio, chunk result, capabilities, failures. Also PARAKEET_WINDOW. |
 | `src/gustaw_audio_service/main/` | The main process. |
 | `src/gustaw_audio_service/main/worker_pool.py` | The interface of the worker pool. |
-| `src/gustaw_audio_service/main/process_pool.py` | The worker pool with one worker process for each configuration with a backend. |
+| `src/gustaw_audio_service/main/process_pool.py` | The worker pool with one worker process for each worker configuration. |
 | `src/gustaw_audio_service/main/chunks.py` | The chunk of a request and the kind of its cut. |
 | `src/gustaw_audio_service/main/decoder.py` | The interface of the decoder, the decoded audio of a request and the temporary audio folder. |
 | `src/gustaw_audio_service/main/ffmpeg_decoder.py` | The decoder with ffmpeg and the WAV fast path. |
@@ -112,7 +118,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/main/splitter.py` | The splitter: the cuts of the audio into chunks. |
 | `src/gustaw_audio_service/main/merger.py` | The merger: the transcript from the chunk results. |
 | `src/gustaw_audio_service/main/errors.py` | The errors of a request with the HTTP status and the error code of the api. |
-| `src/gustaw_audio_service/main/selection.py` | The selection: the configuration, the backends and the class of a request. |
+| `src/gustaw_audio_service/main/selection.py` | The selection: the candidates of a configuration, the filters, the worker and the class of a request. |
 | `src/gustaw_audio_service/main/requests.py` | The request list: the accepted requests, their state and the limits. |
 | `src/gustaw_audio_service/main/scheduler.py` | The chunk scheduler: the slots, the grace time and the rules. |
 | `src/gustaw_audio_service/main/clock.py` | The clock of the grace time. |

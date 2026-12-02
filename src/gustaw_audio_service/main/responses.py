@@ -5,13 +5,12 @@ The functions make plain JSON values. They do no I/O.
 from __future__ import annotations
 
 import enum
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
 from gustaw_audio_service.config import EngineConfig
 from gustaw_audio_service.main.errors import InternalServerError, ServiceError
 from gustaw_audio_service.main.merger import Transcript
-from gustaw_audio_service.main.selection import AUTO
-from gustaw_audio_service.shared import Capabilities
+from gustaw_audio_service.main.selection import AUTO, DEFAULT, Catalog
 
 type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
 type JsonObject = dict[str, JsonValue]
@@ -85,58 +84,55 @@ def service_error(error: BaseException) -> ServiceError:
     return error if isinstance(error, ServiceError) else InternalServerError(error)
 
 
-def model_entries(
-    configurations: Mapping[str, EngineConfig],
-    capabilities: Mapping[str, Capabilities],
-    default_engine: str,
-    created: int,
-) -> JsonObject:
-    """Return the OpenAI list form of the allowed configurations and of auto.
+def _fixed_parts(item: EngineConfig) -> JsonObject:
+    """Return the added fields of the fixed parts of a configuration: engine, model_name, backend."""
+    fields: JsonObject = {}
+    if item.engine is not None:
+        fields["engine"] = item.engine
+    if item.model is not None:
+        fields["model_name"] = item.model
+    if item.backend is not None:
+        fields["backend"] = item.backend
+    return fields
 
-    capabilities gives the capabilities of each configuration ID. A configuration without an
-    entry in capabilities is not in the list. created is the start time of the service in Unix seconds.
+
+def _candidates(catalog: Catalog, model_id: str) -> list[JsonValue]:
+    return [worker.configuration_id for worker in catalog.candidates(model_id)]
+
+
+def model_entries(catalog: Catalog, created: int) -> JsonObject:
+    """Return the OpenAI list form of the configurations, of auto and of default (DESIGN, section 6.1.1).
+
+    A worker has its properties. A configuration with open parts has its fixed parts and its
+    candidates, and no entry with no candidate. created is the start time of the service in Unix seconds.
     """
+    workers = {worker.configuration_id: worker for worker in catalog.workers}
     data: list[JsonValue] = []
-    for item in configurations.values():
-        item_capabilities = capabilities.get(item.id)
-        if item_capabilities is None:
-            continue
-        entry: JsonObject = {
-            "id": item.id,
-            "object": "model",
-            "created": created,
-            "owned_by": OWNER,
-            "engine": item.engine,
-            "model_name": item.model,
-        }
-        if item.backend is not None:
-            entry["backend"] = item.backend
-        names: list[JsonValue] = list(item_capabilities.names())
-        entry.update({"quality": item.quality, "max_chunk_s": item.max_chunk_s, "capabilities": names})
-        data.append(entry)
-    data.append({"id": AUTO, "object": "model", "created": created, "owned_by": OWNER, "engine": default_engine})
+
+    def entry(model_id: str) -> JsonObject:
+        return {"id": model_id, "object": "model", "created": created, "owned_by": OWNER}
+
+    for item in catalog.configurations.values():
+        worker = workers.get(item.id)
+        if worker is not None:
+            traits: list[JsonValue] = list(worker.traits)
+            names: list[JsonValue] = list(worker.capabilities.names())
+            data.append(
+                {
+                    **entry(item.id),
+                    "engine": worker.engine,
+                    "model_name": worker.model,
+                    "backend": worker.backend,
+                    "traits": traits,
+                    "max_chunk_s": worker.max_chunk_s,
+                    "capabilities": names,
+                }
+            )
+        elif not item.is_worker:
+            candidates = _candidates(catalog, item.id)
+            if candidates:
+                data.append({**entry(item.id), **_fixed_parts(item), "candidates": candidates})
+    data.append({**entry(AUTO), "candidates": _candidates(catalog, AUTO)})
+    default = catalog.configurations[catalog.default_config]
+    data.append({**entry(DEFAULT), **_fixed_parts(default), "candidates": _candidates(catalog, DEFAULT)})
     return {"object": "list", "data": data}
-
-
-def configuration_capabilities(
-    configurations: Mapping[str, EngineConfig], worker_capabilities: Mapping[str, Capabilities]
-) -> dict[str, Capabilities]:
-    """Return the capabilities of each configuration.
-
-    worker_capabilities gives the capabilities of each configuration with a worker. A
-    configuration with a backend and no worker gets no entry. A configuration with no backend
-    gets the capabilities of the first worker of the same engine and model. A configuration
-    with no such worker gets no entry.
-    """
-    result: dict[str, Capabilities] = {}
-    for item in configurations.values():
-        if item.id in worker_capabilities:
-            result[item.id] = worker_capabilities[item.id]
-            continue
-        if item.backend is not None:
-            continue
-        for other in configurations.values():
-            if (other.engine, other.model) == (item.engine, item.model) and other.id in worker_capabilities:
-                result[item.id] = worker_capabilities[other.id]
-                break
-    return result

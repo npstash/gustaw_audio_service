@@ -125,3 +125,20 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261202-02 Nestor 261cfaa67833 A parakeet configuration with a max_chunk_s above the Parakeet window stops the start of the service
 - 20261202-03 Opus-5.5 261cfaa67833 The NumPy features use a symmetric Hann window and a reflection of 256 samples at each end, as nemo128.onnx does
 - 20261202-04 Nestor e2c25ca0aad6 The parakeet provider removes the special tokens of the vocabulary from the text and the words
+- 20261202-05 Nestor 1a910e9c49c4 A configuration fixes some of the engine, the model and the backend; a configuration that fixes all three is a worker; the selection resolves the open parts; this replaces 20261115-06 and 20261115-36
+- 20261202-06 Nestor 1a910e9c49c4 quality is removed; each model has a list of traits and its max_chunk_s; this replaces the configuration key of 20261202-01
+- 20261202-07 Nestor 1a910e9c49c4 model auto fixes no part; model default is DEFAULT_CONFIG, the configuration whisper with only the engine fixed; this replaces 20261115-07, 20261115-08 and 20261115-09
+- 20261202-08 Nestor 1a910e9c49c4 The selection is a chain of filters: the request language first, and an empty result gives 400; then the labels from left to right, and a label with an empty result is skipped; then the prompt, if a candidate supports it; then the tie; this replaces 20261115-11 and 20261130-24
+- 20261202-09 Nestor 1a910e9c49c4 The labels are the classes priority and background, the traits of the models and language_detection; an unknown label gives 400; the labels performance and quality are removed with no aliases
+- 20261202-10 Nestor 1a910e9c49c4 priority keeps the candidates of the fastest backend in the list, and background the candidates of the slowest; the order is GPU, NPU, CPU
+- 20261202-11 Nestor 1a910e9c49c4 The tie gives one configuration: the most capabilities, then the fastest backend, then the order of the configuration file
+- 20261202-12 Nestor 1a910e9c49c4 The class performance is renamed priority; the first class label of a request sets its class, and a request with no class label is normal
+- 20261202-13 Nestor 1a910e9c49c4 DEFAULT_PREFERENCES is removed
+- 20261202-14 Nestor 1a910e9c49c4 Each request uses one worker for all its chunks; the chunks of one request never run on two backends; this replaces 20261115-12 and 20261130-25
+- 20261202-15 Nestor 1a910e9c49c4 The merger needs the chunk results in the order of the chunks
+- 20261202-16 Nestor 1a910e9c49c4 After a failed load of a worker, each ready request of that worker fails and no request moves to another worker; this changes 20261130-29
+- 20261202-17 Nestor 1a910e9c49c4 A priority request locks all slots from its acceptance until it is complete, and all slots stay locked while a chunk of a priority request runs, also after that request ended; this replaces 20261130-28
+- 20261202-18 Nestor 1a910e9c49c4 The model list gives for auto, default and each configuration with open parts the fixed parts and the candidate workers
+- 20261202-19 Nestor 1a910e9c49c4 The configuration IDs auto and default are reserved
+- 20261202-20 Opus-5.5 1a910e9c49c4 A trait cannot have the name priority, background or language_detection
+- 20261202-21 Opus-5.5 1a910e9c49c4 The model list always has the entries auto and default, also with no candidates

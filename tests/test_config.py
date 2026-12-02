@@ -43,10 +43,9 @@ def test_default_config_has_the_design_defaults() -> None:
     assert config.server.host == "127.0.0.1"
     assert config.server.port == 38445
     assert config.workers.chunk_timeout_s == 300
-    assert config.selection.default_engine == "whisper"
-    assert config.selection.default_preferences == ("performance",)
-    assert (config.requests.limit, config.requests.non_performance_limit, config.requests.retry_after_s) == (8, 4, 5)
-    assert config.scheduler.performance_preference_request_grace_s == 60
+    assert config.selection.default_config == "whisper"
+    assert (config.requests.limit, config.requests.non_priority_limit, config.requests.retry_after_s) == (8, 4, 5)
+    assert config.scheduler.priority_grace_s == 60
     assert (config.decode.concurrency, config.decode.max_upload_mb) == (1, 30)
     assert (config.split.overlap_s, config.split.min_silence_s, config.split.vad_device) == (4, 0.3, "CPU")
     assert config.merge.min_match_words == 2
@@ -58,18 +57,25 @@ def test_default_config_has_the_design_defaults() -> None:
 def test_default_config_has_the_design_configurations() -> None:
     config = load_config()
     expected = {
-        "whisper-turbo-gpu": ("whisper", "whisper-large-v3-turbo", "GPU", "fast", 30),
-        "whisper-large-v3-gpu": ("whisper", "whisper-large-v3", "GPU", "accurate", 30),
-        "parakeet-gpu": ("parakeet", "parakeet-tdt-0.6b-v3", "GPU", "fast", 30),
-        "parakeet-npu": ("parakeet", "parakeet-tdt-0.6b-v3", "NPU", "fast", 30),
-        "parakeet": ("parakeet", "parakeet-tdt-0.6b-v3", None, "fast", 30),
+        "whisper-turbo-gpu": ("whisper", "whisper-large-v3-turbo", "GPU", True),
+        "whisper-large-v3-gpu": ("whisper", "whisper-large-v3", "GPU", True),
+        "parakeet-gpu": ("parakeet", "parakeet-tdt-0.6b-v3", "GPU", True),
+        "parakeet-npu": ("parakeet", "parakeet-tdt-0.6b-v3", "NPU", True),
+        "whisper": ("whisper", None, None, False),
+        "parakeet": ("parakeet", "parakeet-tdt-0.6b-v3", None, False),
     }
     # The order of the file is the order of the configurations.
     assert list(config.configurations) == list(expected)
     for config_id, values in expected.items():
         item = config.configurations[config_id]
-        assert (item.engine, item.model, item.backend, item.quality, item.max_chunk_s) == values
-        assert item.model in config.models
+        assert (item.engine, item.model, item.backend, item.is_worker) == values
+    models = {
+        "whisper-large-v3-turbo": (("fast",), 30),
+        "whisper-large-v3": (("accurate",), 30),
+        "parakeet-tdt-0.6b-v3": (("fast", "no_hallucination"), 30),
+        VAD_MODEL: (None, None),
+    }
+    assert {name: (model.traits, model.max_chunk_s) for name, model in config.models.items()} == models
     parakeet = config.models["parakeet-tdt-0.6b-v3"]
     assert (parakeet.repo, parakeet.revision) == (
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
@@ -144,8 +150,28 @@ def _break_whisper_on_npu(data: Data) -> None:
     _section(data, "configurations", "whisper-turbo-gpu")["backend"] = "NPU"
 
 
-def _break_quality(data: Data) -> None:
-    _section(data, "configurations", "whisper-turbo-gpu")["quality"] = "best"
+def _break_old_quality_key(data: Data) -> None:
+    _section(data, "configurations", "whisper-turbo-gpu")["quality"] = "fast"
+
+
+def _break_model_without_engine(data: Data) -> None:
+    del _section(data, "configurations", "parakeet")["engine"]
+
+
+def _break_missing_traits(data: Data) -> None:
+    del _section(data, "models", "whisper-large-v3")["traits"]
+
+
+def _break_missing_max_chunk_s(data: Data) -> None:
+    del _section(data, "models", "parakeet-tdt-0.6b-v3")["max_chunk_s"]
+
+
+def _break_traits_type(data: Data) -> None:
+    _section(data, "models", "whisper-large-v3")["traits"] = "accurate"
+
+
+def _break_trait_with_a_fixed_label(data: Data) -> None:
+    _section(data, "models", "whisper-large-v3")["traits"] = ["priority"]
 
 
 def _break_model_reference(data: Data) -> None:
@@ -155,6 +181,11 @@ def _break_model_reference(data: Data) -> None:
 def _break_auto_id(data: Data) -> None:
     configurations = _section(data, "configurations")
     configurations["auto"] = configurations["whisper-turbo-gpu"]
+
+
+def _break_default_id(data: Data) -> None:
+    configurations = _section(data, "configurations")
+    configurations["default"] = {"engine": "whisper"}
 
 
 def _break_no_configurations(data: Data) -> None:
@@ -173,23 +204,20 @@ def _break_files_type(data: Data) -> None:
     _section(data, "models", VAD_MODEL)["files"] = "silero_vad_op18_ifless.onnx"
 
 
-def _break_preference_label(data: Data) -> None:
-    _section(data, "selection")["default_preferences"] = ["fastest"]
+def _break_old_default_engine(data: Data) -> None:
+    _section(data, "selection")["default_engine"] = "whisper"
 
 
-def _break_default_engine(data: Data) -> None:
-    configurations = _section(data, "configurations")
-    for config_id in [key for key, value in configurations.items() if _section(configurations, key)["engine"] == "parakeet"]:
-        del configurations[config_id]
-    _section(data, "selection")["default_engine"] = "parakeet"
+def _break_default_config(data: Data) -> None:
+    _section(data, "selection")["default_config"] = "auto"
 
 
 def _break_request_limits(data: Data) -> None:
-    _section(data, "requests")["non_performance_limit"] = 9
+    _section(data, "requests")["non_priority_limit"] = 9
 
 
 def _break_parakeet_window(data: Data) -> None:
-    _section(data, "configurations", "parakeet-npu")["max_chunk_s"] = 30.5
+    _section(data, "models", "parakeet-tdt-0.6b-v3")["max_chunk_s"] = 30.5
 
 
 def _break_root_type(data: Data) -> None:
@@ -208,15 +236,21 @@ BREAKS: list[Callable[[Data], None]] = [
     _break_engine,
     _break_backend,
     _break_whisper_on_npu,
-    _break_quality,
+    _break_old_quality_key,
+    _break_model_without_engine,
+    _break_missing_traits,
+    _break_missing_max_chunk_s,
+    _break_traits_type,
+    _break_trait_with_a_fixed_label,
     _break_model_reference,
     _break_auto_id,
+    _break_default_id,
     _break_no_configurations,
     _break_short_revision,
     _break_missing_vad,
     _break_files_type,
-    _break_preference_label,
-    _break_default_engine,
+    _break_old_default_engine,
+    _break_default_config,
     _break_request_limits,
     _break_parakeet_window,
     _break_root_type,
@@ -233,25 +267,39 @@ def test_invalid_config_raises_config_error(break_data: Callable[[Data], None]) 
 
 def test_zero_grace_is_valid() -> None:
     data = copy.deepcopy(_default_data())
-    _section(data, "scheduler")["performance_preference_request_grace_s"] = 0
+    _section(data, "scheduler")["priority_grace_s"] = 0
     config: Config = parse_config(data)
-    assert config.scheduler.performance_preference_request_grace_s == 0
+    assert config.scheduler.priority_grace_s == 0
 
 
 def test_parakeet_window_limits_only_parakeet() -> None:
     data = copy.deepcopy(_default_data())
-    _section(data, "configurations", "parakeet")["max_chunk_s"] = 20
-    _section(data, "configurations", "whisper-turbo-gpu")["max_chunk_s"] = 40
+    _section(data, "models", "parakeet-tdt-0.6b-v3")["max_chunk_s"] = 20
+    _section(data, "models", "whisper-large-v3-turbo")["max_chunk_s"] = 40
     config = parse_config(data)
-    assert config.configurations["parakeet"].max_chunk_s == 20
-    assert config.configurations["whisper-turbo-gpu"].max_chunk_s == 40
+    assert config.models["parakeet-tdt-0.6b-v3"].max_chunk_s == 20
+    assert config.models["whisper-large-v3-turbo"].max_chunk_s == 40
 
 
-def test_configuration_without_backend_is_valid() -> None:
+def test_configurations_with_open_parts_are_valid() -> None:
     data = copy.deepcopy(_default_data())
     del _section(data, "configurations", "whisper-turbo-gpu")["backend"]
+    _section(data, "configurations")["npu"] = {"backend": "NPU"}
+    # A model that no configuration uses needs no traits and no max_chunk_s.
+    _section(data, "models")["unused"] = {"repo": "a/b", "revision": "0" * 40}
+    _section(data, "models", "whisper-large-v3")["traits"] = []
     config = parse_config(data)
-    assert config.configurations["whisper-turbo-gpu"].backend is None
+    turbo = config.configurations["whisper-turbo-gpu"]
+    assert (turbo.backend, turbo.is_worker) == (None, False)
+    npu = config.configurations["npu"]
+    assert (npu.engine, npu.model, npu.backend, npu.is_worker) == (None, None, "NPU", False)
+    assert config.models["whisper-large-v3"].traits == ()
+
+
+def test_default_config_can_be_a_worker() -> None:
+    data = copy.deepcopy(_default_data())
+    _section(data, "selection")["default_config"] = "parakeet-npu"
+    assert parse_config(data).selection.default_config == "parakeet-npu"
 
 
 def test_missing_file_raises_config_error(tmp_path: Path) -> None:

@@ -29,12 +29,12 @@ from gustaw_audio_service.main.forms import ApiForm, body_limit_bytes, read_form
 from gustaw_audio_service.main.jobs import JobStore
 from gustaw_audio_service.main.responses import (
     JsonObject,
-    configuration_capabilities,
     error_body,
     format_result,
     model_entries,
     service_error,
 )
+from gustaw_audio_service.main.selection import Catalog
 from gustaw_audio_service.main.transcription import RequestHandle, TranscriptionService
 from gustaw_audio_service.main.worker_pool import WorkerPool
 
@@ -90,13 +90,8 @@ class Api:
         self._jobs = jobs
         self._max_upload_mb = config.decode.max_upload_mb
         self._stopping = False
-        worker_capabilities = {item: pool.capabilities(item) for item in pool.configuration_ids}
-        self._models = model_entries(
-            config.configurations,
-            configuration_capabilities(config.configurations, worker_capabilities),
-            config.selection.default_engine,
-            int(time.time()) if created is None else created,
-        )
+        catalog = Catalog.build(config.configurations, config.models, config.selection.default_config, pool)
+        self._models = model_entries(catalog, int(time.time()) if created is None else created)
 
     def application(self) -> web.Application:
         """Return the aiohttp application with the routes and the middleware."""
@@ -187,5 +182,5 @@ class Api:
         return web.json_response(body)
 
     async def models(self, request: web.Request) -> web.Response:
-        """GET /v1/models: the allowed configurations and auto."""
+        """GET /v1/models: the workers, the configurations with open parts, auto and default."""
         return web.json_response(self._models)

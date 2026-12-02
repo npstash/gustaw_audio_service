@@ -305,18 +305,19 @@ def test_two_workers_for_one_configuration_are_rejected(tmp_path: Path) -> None:
         _pool(_spec(tmp_path / "a"), _spec(tmp_path / "b"))
 
 
-def test_worker_specs_have_one_worker_for_each_configuration_with_a_backend(tmp_path: Path) -> None:
+def test_worker_specs_have_one_worker_for_each_worker_configuration(tmp_path: Path) -> None:
     config = load_config()
     specs = worker_specs(config, tmp_path / "models")
-    with_backend = [item.id for item in config.configurations.values() if item.backend is not None]
-    assert [spec.configuration_id for spec in specs] == with_backend
+    workers = [item.id for item in config.configurations.values() if item.is_worker]
+    assert [spec.configuration_id for spec in specs] == workers
+    assert len(workers) == 4
     turbo = specs[0]
     assert (turbo.engine, turbo.backend, turbo.factory) == ("whisper", "GPU", WhisperProvider)
-    assert turbo.model_dir == tmp_path / "models" / config.configurations[turbo.configuration_id].model
+    assert turbo.model_dir == tmp_path / "models" / "whisper-large-v3-turbo"
     assert turbo.cache_dir == tmp_path
 
 
-def test_worker_specs_skip_a_configuration_without_backend_and_reject_an_unknown_engine(tmp_path: Path) -> None:
+def test_worker_specs_skip_a_configuration_with_an_open_part_and_reject_an_unknown_engine(tmp_path: Path) -> None:
     config = load_config()
     first = next(iter(config.configurations.values()))
     without_backend = {**config.configurations, first.id: dataclasses.replace(first, backend=None)}

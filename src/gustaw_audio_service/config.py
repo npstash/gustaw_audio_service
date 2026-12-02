@@ -26,8 +26,10 @@ CONFIG_FILE: str = "config.yaml"
 
 ENGINES: frozenset[str] = frozenset({"whisper", "parakeet"})
 BACKENDS: frozenset[str] = frozenset({"GPU", "NPU"})
-QUALITIES: frozenset[str] = frozenset({"fast", "accurate"})
-PREFERENCE_LABELS: frozenset[str] = frozenset({"performance", "quality", "background"})
+# The configuration IDs that the field model of a request uses for its own values.
+RESERVED_IDS: frozenset[str] = frozenset({"auto", "default"})
+# The preference labels that are not traits. A trait of a model must not have one of these names.
+FIXED_LABELS: frozenset[str] = frozenset({"priority", "background", "language_detection"})
 # The key in "models" of the voice activity detector.
 VAD_MODEL: str = "silero-vad"
 # Each engine can run only on these backends.
@@ -51,24 +53,33 @@ class ServerConfig:
 
 @dataclass(frozen=True)
 class ModelSource:
-    """A model on Hugging Face at one commit."""
+    """A model on Hugging Face at one commit.
+
+    traits and max_chunk_s are None for a model that has no such key. A model that a
+    configuration uses has both.
+    """
 
     name: str
     repo: str
     revision: str
     files: tuple[str, ...] | None
+    traits: tuple[str, ...] | None = None
+    max_chunk_s: float | None = None
 
 
 @dataclass(frozen=True)
 class EngineConfig:
-    """One engine with one model, and optionally one backend."""
+    """A configuration: the fixed parts engine, model and backend. None is an open part."""
 
     id: str
-    engine: str
-    model: str
+    engine: str | None
+    model: str | None
     backend: str | None
-    quality: str
-    max_chunk_s: float
+
+    @property
+    def is_worker(self) -> bool:
+        """Return True if the configuration fixes each part: it is one worker process."""
+        return self.engine is not None and self.model is not None and self.backend is not None
 
 
 @dataclass(frozen=True)
@@ -78,20 +89,19 @@ class WorkersConfig:
 
 @dataclass(frozen=True)
 class SelectionConfig:
-    default_engine: str
-    default_preferences: tuple[str, ...]
+    default_config: str
 
 
 @dataclass(frozen=True)
 class RequestsConfig:
     limit: int
-    non_performance_limit: int
+    non_priority_limit: int
     retry_after_s: int
 
 
 @dataclass(frozen=True)
 class SchedulerConfig:
-    performance_preference_request_grace_s: float
+    priority_grace_s: float
 
 
 @dataclass(frozen=True)
@@ -185,9 +195,9 @@ class _Section:
             raise ConfigError(f"{self._key(key)}: {value!r} is not one of {sorted(allowed)}")
         return value
 
-    def strings(self, key: str, allowed: frozenset[str] | None = None) -> tuple[str, ...]:
+    def strings(self, key: str, allowed: frozenset[str] | None = None, allow_empty: bool = False) -> tuple[str, ...]:
         value = self._get(key)
-        if not isinstance(value, list) or not value:
+        if not isinstance(value, list) or not (value or allow_empty):
             raise ConfigError(f"{self._key(key)}: expected a list that is not empty")
         result: list[str] = []
         for item in value:
@@ -227,31 +237,43 @@ def _model(name: str, section: _Section) -> ModelSource:
     if not _COMMIT_ID.fullmatch(revision):
         raise ConfigError(f"models.{name}.revision: expected a full commit ID (40 hex digits)")
     files = section.strings("files") if section.has("files") else None
+    traits = section.strings("traits", allow_empty=True) if section.has("traits") else None
+    if traits is not None:
+        for trait in traits:
+            if trait in FIXED_LABELS:
+                raise ConfigError(f"models.{name}.traits: {trait!r} is a fixed preference label")
+    max_chunk_s = section.number("max_chunk_s") if section.has("max_chunk_s") else None
     section.close()
-    return ModelSource(name=name, repo=repo, revision=revision, files=files)
+    return ModelSource(name=name, repo=repo, revision=revision, files=files, traits=traits, max_chunk_s=max_chunk_s)
 
 
 def _configuration(config_id: str, section: _Section) -> EngineConfig:
-    engine = section.string("engine", ENGINES)
+    engine = section.string("engine", ENGINES) if section.has("engine") else None
+    model = section.string("model") if section.has("model") else None
     backend = section.string("backend", BACKENDS) if section.has("backend") else None
-    if backend is not None and backend not in ENGINE_BACKENDS[engine]:
-        raise ConfigError(f"configurations.{config_id}.backend: {engine} cannot run on {backend}")
-    result = EngineConfig(
-        id=config_id,
-        engine=engine,
-        model=section.string("model"),
-        backend=backend,
-        quality=section.string("quality", QUALITIES),
-        max_chunk_s=section.number("max_chunk_s"),
-    )
     section.close()
+    if model is not None and engine is None:
+        raise ConfigError(f"configurations.{config_id}.model: a model needs an engine")
+    if engine is not None and backend is not None and backend not in ENGINE_BACKENDS[engine]:
+        raise ConfigError(f"configurations.{config_id}.backend: {engine} cannot run on {backend}")
+    return EngineConfig(id=config_id, engine=engine, model=model, backend=backend)
+
+
+def _check_model(item: EngineConfig, models: Mapping[str, ModelSource]) -> None:
+    """Raise ConfigError if the model of the configuration is not valid for it."""
+    if item.model is None:
+        return
+    model = models.get(item.model)
+    if model is None:
+        raise ConfigError(f"configurations.{item.id}.model: {item.model!r} is not a key of models")
+    if model.traits is None or model.max_chunk_s is None:
+        raise ConfigError(f"models.{item.model}: a model of a configuration needs traits and max_chunk_s")
     # The parakeet encoder has a static input of PARAKEET_WINDOW_S. A longer chunk cannot run.
-    if engine == "parakeet" and result.max_chunk_s > PARAKEET_WINDOW_S:
+    if item.engine == "parakeet" and model.max_chunk_s > PARAKEET_WINDOW_S:
         raise ConfigError(
-            f"configurations.{config_id}.max_chunk_s: {result.max_chunk_s:g} is more than the "
+            f"models.{item.model}.max_chunk_s: {model.max_chunk_s:g} is more than the "
             f"parakeet window of {PARAKEET_WINDOW_S:g} s"
         )
-    return result
 
 
 def parse_config(data: object) -> Config:
@@ -280,42 +302,32 @@ def parse_config(data: object) -> Config:
     if not configurations:
         raise ConfigError("configurations: expected at least one configuration")
     for item in configurations.values():
-        if item.model not in models:
-            raise ConfigError(f"configurations.{item.id}.model: {item.model!r} is not a key of models")
-        if item.id == "auto":
-            raise ConfigError("configurations.auto: the ID auto is reserved")
+        if item.id in RESERVED_IDS:
+            raise ConfigError(f"configurations.{item.id}: the ID {item.id} is reserved")
+        _check_model(item, models)
 
     workers_section = root.section("workers")
     workers = WorkersConfig(chunk_timeout_s=workers_section.number("chunk_timeout_s"))
     workers_section.close()
 
     selection_section = root.section("selection")
-    selection = SelectionConfig(
-        default_engine=selection_section.string("default_engine", ENGINES),
-        default_preferences=selection_section.strings("default_preferences", PREFERENCE_LABELS),
-    )
+    selection = SelectionConfig(default_config=selection_section.string("default_config"))
     selection_section.close()
-    if not any(item.engine == selection.default_engine for item in configurations.values()):
-        raise ConfigError(
-            f"selection.default_engine: no configuration has the engine {selection.default_engine!r}"
-        )
+    if selection.default_config not in configurations:
+        raise ConfigError(f"selection.default_config: {selection.default_config!r} is not an ID of configurations")
 
     requests_section = root.section("requests")
     requests = RequestsConfig(
         limit=requests_section.integer("limit"),
-        non_performance_limit=requests_section.integer("non_performance_limit"),
+        non_priority_limit=requests_section.integer("non_priority_limit"),
         retry_after_s=requests_section.integer("retry_after_s"),
     )
     requests_section.close()
-    if requests.non_performance_limit > requests.limit:
-        raise ConfigError("requests.non_performance_limit: must not be more than requests.limit")
+    if requests.non_priority_limit > requests.limit:
+        raise ConfigError("requests.non_priority_limit: must not be more than requests.limit")
 
     scheduler_section = root.section("scheduler")
-    scheduler = SchedulerConfig(
-        performance_preference_request_grace_s=scheduler_section.number(
-            "performance_preference_request_grace_s", allow_zero=True
-        ),
-    )
+    scheduler = SchedulerConfig(priority_grace_s=scheduler_section.number("priority_grace_s", allow_zero=True))
     scheduler_section.close()
 
     decode_section = root.section("decode")

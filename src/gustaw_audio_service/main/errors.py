@@ -58,7 +58,7 @@ class JobNotFoundError(ServiceError):
 
 
 class ModelNotFoundError(ServiceError):
-    """A model that is not auto and not an allowed configuration: 404 model_not_found."""
+    """A model that is not auto, not default and not a configuration, or with no candidate: 404 model_not_found."""
 
     status = 404
     error_type = INVALID_REQUEST

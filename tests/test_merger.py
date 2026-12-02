@@ -48,8 +48,7 @@ def test_normalize_word_removes_case_and_punctuation() -> None:
 def test_after_a_silence_cut_the_texts_join_and_the_times_shift() -> None:
     first = (_chunk(0, 0.0, 20.0), _result([(1.0, 1.5, "Ala"), (1.6, 2.0, "ma")]))
     second = (_chunk(1, 20.0, 35.0), _result([(0.5, 1.0, "kota.")]))
-    # The order of the input does not matter.
-    transcript = _merge(second, first)
+    transcript = _merge(first, second)
     assert transcript.text == "Ala ma kota."
     assert transcript.segments == (
         TranscriptSegment(1.0, 2.0, "Ala ma", "pl"),
@@ -165,3 +164,10 @@ def test_merge_rejects_missing_chunks() -> None:
         merger.merge([(_chunk(1, 20.0, 30.0), _result([(1.0, 2.0, "a")]))])
     with pytest.raises(ValueError):
         OverlapMerger(0)
+
+
+def test_merge_rejects_chunks_out_of_order() -> None:
+    first = (_chunk(0, 0.0, 20.0), _result([(1.0, 1.5, "Ala")]))
+    second = (_chunk(1, 20.0, 35.0), _result([(0.5, 1.0, "kota.")]))
+    with pytest.raises(ValueError, match="in this order"):
+        _merge(second, first)

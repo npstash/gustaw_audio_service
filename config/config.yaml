@@ -5,50 +5,53 @@ server:
   host: 127.0.0.1          # SERVICE_HOST
   port: 38445              # SERVICE_PORT
 
-# A configuration is one engine with one model. "model" is a key of "models".
+# A configuration fixes some or all of the parts engine, model and backend. "model" is a key of
+# "models" and needs an engine. A configuration that fixes all three parts is a worker: one
+# worker process. A configuration with an open part has no worker: a request with its ID uses
+# one of the workers that match its fixed parts (sdd/DESIGN.md, section 6.1.2).
+# The IDs auto and default are reserved.
 configurations:
   whisper-turbo-gpu:
     engine: whisper
     model: whisper-large-v3-turbo
     backend: GPU
-    quality: fast
-    max_chunk_s: 30
   whisper-large-v3-gpu:
     engine: whisper
     model: whisper-large-v3
     backend: GPU
-    quality: accurate
-    max_chunk_s: 30
-  # max_chunk_s of a parakeet configuration must not be more than PARAKEET_WINDOW (30 s).
   parakeet-gpu:
     engine: parakeet
     model: parakeet-tdt-0.6b-v3
     backend: GPU
-    quality: fast
-    max_chunk_s: 30
   parakeet-npu:
     engine: parakeet
     model: parakeet-tdt-0.6b-v3
     backend: NPU
-    quality: fast
-    max_chunk_s: 30
-  # No backend: the configuration uses the workers of parakeet-gpu and parakeet-npu.
+  # Open parts: the request uses whisper-turbo-gpu or whisper-large-v3-gpu.
+  whisper:
+    engine: whisper
+  # Open backend: the request uses parakeet-gpu or parakeet-npu.
   parakeet:
     engine: parakeet
     model: parakeet-tdt-0.6b-v3
-    quality: fast
-    max_chunk_s: 30
 
 # The Hugging Face repository and the revision (a full commit ID) of each model.
 # "files" limits the download to these files. Without "files", the download gets the full repository.
+# A model of a configuration also has "traits" (the words of the preference labels) and
+# "max_chunk_s" (the maximum chunk length in seconds, with the overlap).
 models:
   whisper-large-v3-turbo:
     repo: OpenVINO/whisper-large-v3-turbo-fp16-ov
     revision: 0250c28d68c7c10d6b5cb39707e876c0c66ab6f8
+    traits: [fast]
+    max_chunk_s: 30
   whisper-large-v3:
     repo: OpenVINO/whisper-large-v3-fp16-ov
     revision: 220761e60602a5ca694c409d5f424563b75d6820
+    traits: [accurate]
+    max_chunk_s: 30
   # Parakeet TDT 0.6b v3 as fp32 ONNX. OpenVINO reads the ONNX files at the load.
+  # max_chunk_s of a parakeet model must not be more than PARAKEET_WINDOW (30 s).
   parakeet-tdt-0.6b-v3:
     repo: istupakov/parakeet-tdt-0.6b-v3-onnx
     revision: 8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce
@@ -58,6 +61,8 @@ models:
       - decoder_joint-model.onnx
       - vocab.txt
       - config.json
+    traits: [fast, no_hallucination]
+    max_chunk_s: 30
   # The voice activity detector: Silero VAD v6.2 in the if-less ONNX format (opset 18). The key is fixed.
   # The file is the same as silero_vad_op18_ifless.onnx of the release v6.2.3 of snakers4/silero-vad.
   silero-vad:
@@ -70,17 +75,15 @@ workers:
   chunk_timeout_s: 300     # CHUNK_TIMEOUT
 
 selection:
-  default_engine: whisper  # DEFAULT_ENGINE
-  default_preferences:     # DEFAULT_PREFERENCES
-    - performance
+  default_config: whisper  # DEFAULT_CONFIG
 
 requests:
   limit: 8                 # REQUEST_LIMIT
-  non_performance_limit: 4 # NON_PERFORMANCE_REQUEST_LIMIT
+  non_priority_limit: 4    # NON_PRIORITY_REQUEST_LIMIT
   retry_after_s: 5         # RETRY_AFTER
 
 scheduler:
-  performance_preference_request_grace_s: 60  # PERFORMANCE_PREFERENCE_REQUEST_GRACE
+  priority_grace_s: 60     # PRIORITY_GRACE
 
 decode:
   concurrency: 1           # DECODE_CONCURRENCY
