@@ -4,7 +4,6 @@ The mark target deselects them by default (pytest.ini). Run them on the target h
 in the models folder: ./run.sh test -m target_nuc15
 """
 
-import os
 import re
 import wave
 from pathlib import Path
@@ -16,7 +15,7 @@ from gustaw_audio_service.config import load_config
 from gustaw_audio_service.download import is_present, model_dir, models_dir
 from gustaw_audio_service.shared import SAMPLE_RATE
 from gustaw_audio_service.worker.parakeet import ParakeetProvider
-from gustaw_audio_service.worker.process import NEO_CACHE_ENV, prepare_caches
+from gustaw_audio_service.worker.process import prepare_caches
 
 # A Polish sample of FLEURS (tests/data/README.md) and its transcript.
 POLISH_SAMPLE = Path(__file__).parent / "data" / "fleurs_pl_1.wav"
@@ -52,9 +51,7 @@ def _read_wav(path: Path) -> numpy.ndarray[tuple[int], numpy.dtype[numpy.float32
 @pytest.mark.target
 @pytest.mark.target_nuc15
 @pytest.mark.parametrize("configuration_id", ["parakeet-gpu", "parakeet-npu"])
-def test_parakeet_loads_and_transcribes(configuration_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # prepare_caches sets NEO_CACHE_DIR if it is empty. monkeypatch removes the value after the test.
-    monkeypatch.setenv(NEO_CACHE_ENV, os.environ.get(NEO_CACHE_ENV, ""))
+def test_parakeet_loads_and_transcribes(configuration_id: str, fresh_cache_dir: Path) -> None:
     config = load_config()
     configuration = config.configurations[configuration_id]
     assert configuration.backend is not None and configuration.model is not None
@@ -62,7 +59,7 @@ def test_parakeet_loads_and_transcribes(configuration_id: str, monkeypatch: pyte
     model = config.models[configuration.model]
     assert is_present(root, model), f"{model.name} is not in {root}: run ./run.sh download"
     provider = ParakeetProvider()
-    caches = prepare_caches(root.parent, config.workers.caching(configuration))
+    caches = prepare_caches(fresh_cache_dir, config.workers.caching(configuration))
     provider.load(model_dir(root, model), configuration.backend, caches)
     # Two seconds of a quiet tone: the test checks the form of the result, not the text.
     time = numpy.arange(2 * SAMPLE_RATE, dtype=numpy.float32) / SAMPLE_RATE

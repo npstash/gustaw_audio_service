@@ -2,7 +2,7 @@
 
 The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
-Status: the project files, the image, the model download, the worker process, the worker pool, the engine providers `whisper` and `parakeet`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. Not tested on the target host: the deployment is step 4f of [TODO.md](sdd/TODO.md), and the parakeet provider. The speaker fields are a later step.
+Status: the project files, the image, the model download, the worker process, the worker pool, the engine providers `whisper` and `parakeet`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. The service is tested on the target host. The speaker fields are a later step.
 
 ## Commands
 
