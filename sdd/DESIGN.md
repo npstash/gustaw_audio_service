@@ -2,7 +2,7 @@
 
 This project uses the service variant of the SDD process. Section 6 defines the required behaviour of the service.
 
-Partly implemented: step 5 of [TODO.md](TODO.md) is implemented and deployed. The later steps are open. [ADR-20261115-service_split](https://github.com/npstash/voice_code/blob/main/sdd/adr/ADR-20261115-service_split.md) of voice_code proposes the change that uses this service.
+Partly implemented: step 5 of ADR-20261115-service_split is implemented and deployed. Step 8 is implemented. Step 9 is open ([#1](https://github.com/npstash/gustaw_audio_service/issues/1), [#2](https://github.com/npstash/gustaw_audio_service/issues/2), [#3](https://github.com/npstash/gustaw_audio_service/issues/3)). The open work is in the [GitHub issues](https://github.com/npstash/gustaw_audio_service/issues). [ADR-20261115-service_split](https://github.com/npstash/voice_code/blob/main/sdd/adr/ADR-20261115-service_split.md) of voice_code proposes the change that uses this service.
 
 ## 1. Overview
 
@@ -167,7 +167,7 @@ The body is `multipart/form-data`. Other content types give `400` `invalid_value
 - The service changes `language` to lowercase. The selection keeps only the workers that know the language (section 6.1.2). A Whisper worker knows the language tokens of its model folder.
 - A text field is at most MAX_FIELD (64 KiB). A longer field gives `400` `invalid_value`.
 - The body is at most MAX_UPLOAD (30 MB) and FORM_OVERHEAD (1 MiB). One MB of MAX_UPLOAD is 1 048 576 bytes.
-- The service accepts each value of `speakers`, but the result has no speaker fields before step 9 of [TODO.md](TODO.md).
+- The service accepts each value of `speakers`, but the result has no speaker fields before step 9 ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)).
 
 A function that the worker of the request does not support is not an error. The result says that it was not possible. A `prompt` for a worker with no `prompt` capability has no effect. The result then gets a warning with the code `prompt_ignored`.
 
@@ -390,7 +390,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 
 - `identify`: one fingerprint for the whole audio. The result has one speaker. It needs no word times.
 - `diarize`: the provider finds who spoke when. The service uses the word times of the engine to give each speaker their text. Without word times, the status is `not_possible`.
-- Step 9 of [TODO.md](TODO.md): with `diarize`, the selection will add a filter for the capability `word_times` right after the filter `language` (section 6.1.2). Like `language`, this filter will never be skipped.
+- Step 9 ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)): with `diarize`, the selection will add a filter for the capability `word_times` right after the filter `language` (section 6.1.2). Like `language`, this filter will never be skipped.
 
 **Persona DB.** For each fingerprint the service calls Persona DB ([DESIGN of Persona DB](https://github.com/npstash/gustaw_persona_db/blob/main/sdd/DESIGN.md), section 6.1.1):
 
@@ -900,23 +900,23 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 
 ## 11. Open issues
 
-- **MISSING:** the real speaker provider, and how the scheduler plans its work on the GPU or the NPU.
-- Not measured: the hysteresis of the voice activity detector with noise.
+- **MISSING:** the real speaker provider, and how the scheduler plans its work on the GPU or the NPU ([#3](https://github.com/npstash/gustaw_audio_service/issues/3)).
+- Not measured: the hysteresis of the voice activity detector with noise ([#4](https://github.com/npstash/gustaw_audio_service/issues/4)).
 - The decoder holds the upload and, on the WAV fast path, its samples in memory during the decode.
-- A cancelled `split` does not stop the voice activity detector. Its thread runs to the end of the audio.
+- A cancelled `split` does not stop the voice activity detector. Its thread runs to the end of the audio ([#5](https://github.com/npstash/gustaw_audio_service/issues/5)).
 - Whisper large-v3 returned Croatian and wrong text for one 5.6 s Polish clip. Whisper turbo was correct.
-- Not measured: the error rate of Parakeet for Polish on a large set.
-- Not measured: Whisper and Parakeet with noise or silence.
-- Not measured: the merge after a cut with an overlap.
-- Not measured: the power use of the NPU against the GPU.
-- Not measured: the accuracy of the fp32 Parakeet model on the NPU against the GPU on a large set. Two clips gave the same text and the same word times.
-- Not verified: `WhisperPipeline` with `word_timestamps` and `CACHE_DIR` in one construction on the target host. The test with the mark `target` checks it.
-- Not verified: the `tmpfs` at `HOME/.cache` with the bind mount of the cache folder below it.
-- A load has no time limit. A worker that does not end its load stops the start of the service.
-- Not verified: the key `lang_to_id` in `generation_config.json` of the OpenVINO Whisper models of the configuration. Without it, the service uses the fixed list of Whisper large-v3.
+- Not measured: the error rate of Parakeet for Polish on a large set ([#8](https://github.com/npstash/gustaw_audio_service/issues/8)).
+- Not measured: Whisper and Parakeet with noise or silence ([#9](https://github.com/npstash/gustaw_audio_service/issues/9)).
+- Not measured: the merge after a cut with an overlap ([#10](https://github.com/npstash/gustaw_audio_service/issues/10)).
+- Not measured: the power use of the NPU against the GPU ([#11](https://github.com/npstash/gustaw_audio_service/issues/11)).
+- Not measured: the accuracy of the fp32 Parakeet model on the NPU against the GPU on a large set. Two clips gave the same text and the same word times ([#12](https://github.com/npstash/gustaw_audio_service/issues/12)).
+- Not verified: `WhisperPipeline` with `word_timestamps` and `CACHE_DIR` in one construction on the target host. The test with the mark `target` checks it ([#13](https://github.com/npstash/gustaw_audio_service/issues/13)).
+- Not verified: the `tmpfs` at `HOME/.cache` with the bind mount of the cache folder below it ([#14](https://github.com/npstash/gustaw_audio_service/issues/14)).
+- A load has no time limit. A worker that does not end its load stops the start of the service ([#7](https://github.com/npstash/gustaw_audio_service/issues/7)).
+- Not verified: the key `lang_to_id` in `generation_config.json` of the OpenVINO Whisper models of the configuration. Without it, the service uses the fixed list of Whisper large-v3 ([#15](https://github.com/npstash/gustaw_audio_service/issues/15)).
 - The api holds each upload in memory until the decode, up to MAX_UPLOAD (30 MB) for each request in the request list.
-- A cancellation of the event loop during a split does not close the decoded audio of that request.
-- OpenVINO 2026.4.1 on the GPU of the target host gives wrong outputs for the Parakeet encoder from the OpenVINO model cache.
+- A cancellation of the event loop during a split does not close the decoded audio of that request ([#6](https://github.com/npstash/gustaw_audio_service/issues/6)).
+- OpenVINO 2026.4.1 on the GPU of the target host gives wrong outputs for the Parakeet encoder from the OpenVINO model cache ([#16](https://github.com/npstash/gustaw_audio_service/issues/16)).
   - The fault occurs in a new process that imports the blob from `CACHE_DIR`. The process that compiles and writes the blob is correct.
   - The maximum difference of the outputs is 0.27, and the text is empty. OpenVINO raises no error.
   - `CACHE_MODE` `OPTIMIZE_SIZE` has the same fault.
