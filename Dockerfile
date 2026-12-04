@@ -31,12 +31,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Python 3.14, ffmpeg, and the GPU compute runtime (OpenCL and Level Zero) of the distribution.
 # libze1 is the Level Zero loader of the distribution. libtbb12 is a dependency of the NPU compiler.
-# ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. A failed snapshot stops the build.
+# ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. Then the snapshot is an apt setting:
+# with the option --snapshot on one command only, apt installs from the live archive. A failed snapshot stops the build.
 # The snapshot server can fail to deliver an index file under load: apt retries each download.
 RUN printf 'Acquire::Retries "10";\nAcquire::http::Timeout "120";\nAcquire::https::Timeout "120";\n' > /etc/apt/apt.conf.d/80-retries \
     && apt-get update -q \
     && apt-get install -y -q --no-install-recommends ca-certificates \
-    && apt-get update -q --snapshot "$APT_SNAPSHOT" --error-on=any \
+    && printf 'APT::Snapshot "%s";\n' "$APT_SNAPSHOT" > /etc/apt/apt.conf.d/90-snapshot \
+    && apt-get update -q --error-on=any \
     && apt-get upgrade -y -q \
     && apt-get install -y -q --no-install-recommends python3 python3-venv curl ffmpeg \
         intel-opencl-icd libze-intel-gpu1 libze1 libtbb12 \
@@ -47,7 +49,7 @@ RUN mkdir /tmp/npu && cd /tmp/npu \
     && curl -fsSLO "https://github.com/intel/linux-npu-driver/releases/download/v${NPU_DRIVER_VERSION}/${NPU_DRIVER_ARCHIVE}" \
     && echo "${NPU_DRIVER_SHA256}  ${NPU_DRIVER_ARCHIVE}" | sha256sum -c - \
     && tar -xzf "${NPU_DRIVER_ARCHIVE}" \
-    && apt-get update -q --snapshot "$APT_SNAPSHOT" --error-on=any \
+    && apt-get update -q --error-on=any \
     && apt-get install -y -q --no-install-recommends ./intel-level-zero-npu_*.deb ./intel-driver-compiler-npu_*.deb \
     && rm -rf /tmp/npu /var/lib/apt/lists/*
 
