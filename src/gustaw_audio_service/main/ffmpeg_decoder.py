@@ -18,13 +18,23 @@ from pathlib import Path
 import numpy
 import numpy.typing
 
-from gustaw_audio_service.main.decoder import AUDIO_SUFFIX, SAMPLE_DTYPE, DecodedAudio, DecodeError, Decoder
+from gustaw_audio_service.main.decoder import (
+    AUDIO_SUFFIX,
+    SAMPLE_DTYPE,
+    AudioLimitError,
+    DecodedAudio,
+    DecodeError,
+    Decoder,
+)
 from gustaw_audio_service.shared import SAMPLE_RATE
 
 # The suffix of a temporary input file for ffmpeg.
 UPLOAD_SUFFIX: str = ".upload"
 # The maximum number of characters of the error output of ffmpeg in a DecodeError.
 ERROR_DETAIL_CHARS: int = 500
+# The samples over max_samples that ffmpeg decodes: more than max_samples samples show that the audio is longer.
+# Some samples more than one keep this true when ffmpeg rounds the time limit.
+LIMIT_EXTRA_SAMPLES: int = 160
 # The full scale of 16-bit PCM.
 PCM16_SCALE: float = 32768.0
 
@@ -58,8 +68,12 @@ def wav_pcm16_samples(upload: bytes) -> numpy.typing.NDArray[numpy.int16] | None
 FFMPEG_COMMAND: tuple[str, ...] = ("ffmpeg",)
 
 
-def ffmpeg_arguments(command: Sequence[str], source: Path, target: Path) -> list[str]:
-    """Return the command line that decodes the first audio stream of source into target."""
+def ffmpeg_arguments(command: Sequence[str], source: Path, target: Path, max_samples: int | None = None) -> list[str]:
+    """Return the command line that decodes the first audio stream of source into target.
+
+    With max_samples, ffmpeg stops after about max_samples + LIMIT_EXTRA_SAMPLES samples.
+    """
+    limit = [] if max_samples is None else ["-t", f"{(max_samples + LIMIT_EXTRA_SAMPLES) / SAMPLE_RATE:.6f}"]
     return [
         *command,
         "-nostdin",
@@ -73,6 +87,7 @@ def ffmpeg_arguments(command: Sequence[str], source: Path, target: Path) -> list
         "-ar", str(SAMPLE_RATE),
         "-c:a", "pcm_f32le",
         "-f", "f32le",
+        *limit,
         "-y", str(target),
     ]
 
@@ -131,29 +146,37 @@ class FfmpegDecoder(Decoder):
         self._command = tuple(command)
         self._slots = asyncio.Semaphore(concurrency)
 
-    async def decode(self, upload: bytes) -> DecodedAudio:
+    async def decode(self, upload: bytes, max_samples: int | None = None) -> DecodedAudio:
+        if max_samples is not None and max_samples < 0:
+            raise ValueError("max_samples must not be negative")
+        if max_samples == 0:
+            raise AudioLimitError(0)
         target = _new_file(self._folder, AUDIO_SUFFIX)
         try:
             samples = await asyncio.to_thread(wav_pcm16_samples, upload)
             if samples is not None:
+                if max_samples is not None and len(samples) > max_samples:
+                    raise AudioLimitError(max_samples)
                 await _write_in_thread(_write_wav, target, samples)
             else:
-                await self._run_ffmpeg(upload, target)
+                await self._run_ffmpeg(upload, target, max_samples)
             count = await asyncio.to_thread(_sample_count, target)
             if count == 0:
                 raise DecodeError("the upload has no audio samples")
+            if max_samples is not None and count > max_samples:
+                raise AudioLimitError(max_samples)
             return DecodedAudio(target, count)
         except BaseException:
             target.unlink(missing_ok=True)
             raise
 
-    async def _run_ffmpeg(self, upload: bytes, target: Path) -> None:
+    async def _run_ffmpeg(self, upload: bytes, target: Path, max_samples: int | None) -> None:
         async with self._slots:
             source = _new_file(self._folder, UPLOAD_SUFFIX)
             try:
                 await _write_in_thread(_write_upload, source, upload)
                 process = await asyncio.create_subprocess_exec(
-                    *ffmpeg_arguments(self._command, source, target),
+                    *ffmpeg_arguments(self._command, source, target, max_samples),
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.PIPE,

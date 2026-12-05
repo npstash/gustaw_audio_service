@@ -15,8 +15,9 @@ from collections.abc import Mapping, Sequence
 from gustaw_audio_service.config import Config, EngineConfig, ModelSource
 from gustaw_audio_service.main.chunks import Chunk
 from gustaw_audio_service.main.clock import Clock, LoopClock
-from gustaw_audio_service.main.decoder import DecodeError, Decoder
+from gustaw_audio_service.main.decoder import AudioLimitError, DecodeError, Decoder
 from gustaw_audio_service.main.errors import (
+    AudioTooLongError,
     DecodeFailedError,
     RequestCancelledError,
     RequestChunkFailedError,
@@ -33,7 +34,7 @@ from gustaw_audio_service.main.transcription import (
     TranscriptionService,
 )
 from gustaw_audio_service.main.worker_pool import WorkerPool
-from gustaw_audio_service.shared import Audio, ChunkFailedError, ChunkResult, FailureReason
+from gustaw_audio_service.shared import SAMPLE_RATE, Audio, ChunkFailedError, ChunkResult, FailureReason
 
 # The code of the warning for a prompt that the worker of the request does not support.
 PROMPT_IGNORED: str = "prompt_ignored"
@@ -141,7 +142,13 @@ class ScheduledTranscriptionService(TranscriptionService):
             configurations=config.configurations,
             models=config.models,
             default_config=config.selection.default_config,
-            requests=RequestList(config.requests.limit, config.requests.non_priority_limit, config.requests.retry_after_s),
+            requests=RequestList(
+                config.requests.limit,
+                config.requests.non_priority_limit,
+                config.requests.retry_after_s,
+                config.requests.max_total_audio_s,
+                config.requests.priority_audio_reserve_s,
+            ),
             grace_s=config.scheduler.priority_grace_s,
             decoder=decoder,
             splitter=splitter,
@@ -184,15 +191,25 @@ class ScheduledTranscriptionService(TranscriptionService):
     async def _prepare(self, request: Request, upload: bytes) -> None:
         """Decode and split the audio of the request. The request is then ready for the scheduler."""
         try:
+            max_samples = self._requests.free_samples(request)
             try:
-                audio = await self._decoder.decode(upload)
+                audio = await self._decoder.decode(upload, max_samples)
             except DecodeError as error:
                 self._fail(request, DecodeFailedError(error.detail))
+                return
+            except AudioLimitError as error:
+                self._fail(request, AudioTooLongError(error.max_samples / SAMPLE_RATE))
                 return
             except Exception as error:
                 self._fail(request, error)
                 return
             del upload
+            # Another request can have decoded its audio during this decode: check the limit again.
+            free = self._requests.free_samples(request)
+            if free is not None and audio.sample_count > free:
+                audio.close()
+                self._fail(request, AudioTooLongError(free / SAMPLE_RATE))
+                return
             request.audio = audio
             if not request.active:
                 request.close_audio()

@@ -16,6 +16,7 @@ import fake_pipeline
 from fake_pipeline import FakeClock, FakeDecoder, FakeSplitter, chunk_tag, upload
 from fake_worker_pool import FakeCall, FakeWorkerPool
 from gustaw_audio_service.main.errors import (
+    AudioTooLongError,
     DecodeFailedError,
     InvalidValueError,
     ModelNotFoundError,
@@ -56,6 +57,8 @@ class Harness:
         limit: int = 8,
         non_priority_limit: int = 4,
         languages: Mapping[str, frozenset[str] | None] | None = None,
+        max_total_audio_s: float | None = None,
+        priority_audio_reserve_s: float = 0.0,
     ) -> None:
         self.folder = folder
         self.pool = FakeWorkerPool(capabilities or WORKER_CAPABILITIES, languages={**WORKER_LANGUAGES, **(languages or {})})
@@ -66,7 +69,7 @@ class Harness:
             configurations=CONFIGURATIONS,
             models=MODELS,
             default_config=DEFAULT_CONFIG,
-            requests=RequestList(limit, non_priority_limit, 5),
+            requests=RequestList(limit, non_priority_limit, 5, max_total_audio_s, priority_audio_reserve_s),
             grace_s=GRACE_S,
             decoder=self.decoder,
             splitter=self.splitter,
@@ -667,6 +670,81 @@ def test_a_prompt_without_the_capability_gives_a_warning(tmp_path: Path) -> None
     async def main() -> None:
         harness = Harness(tmp_path / "audio", capabilities=capabilities)
         await body(harness)
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
+# One chunk of the fake decoder is CHUNK_SAMPLES samples: 0.01 s at 16 kHz.
+CHUNK_S: float = fake_pipeline.CHUNK_SAMPLES / 16000
+
+
+def _audio_harness(tmp_path: Path, total_chunks: int, reserve_chunks: int) -> Harness:
+    return Harness(
+        tmp_path / "audio",
+        max_total_audio_s=total_chunks * CHUNK_S,
+        priority_audio_reserve_s=reserve_chunks * CHUNK_S,
+    )
+
+
+def test_the_decoded_audio_of_the_request_list_has_a_limit_with_a_reserve_for_priority(tmp_path: Path) -> None:
+    async def main() -> None:
+        harness = _audio_harness(tmp_path, total_chunks=5, reserve_chunks=2)
+        samples = fake_pipeline.CHUNK_SAMPLES
+        first = await harness.submit(1, 2, LARGE)
+        # A request that is not a priority request can use the limit less the reserve.
+        assert harness.decoder.max_samples[1] == 3 * samples
+        too_long = await harness.submit(2, 2, LARGE)
+        assert harness.decoder.max_samples[2] == 1 * samples
+        with pytest.raises(AudioTooLongError) as caught:
+            await too_long.result()
+        assert (caught.value.status, caught.value.error_type, caught.value.code) == (413, "invalid_request_error", "audio_too_long")
+        assert caught.value.param == "file"
+        assert too_long.status is RequestState.FAILED
+        fits = await harness.submit(3, 1, LARGE)
+        assert fits.status is RequestState.QUEUED
+        # A priority request can also use the reserve.
+        priority_too_long = await harness.submit(4, 3, "auto", "priority")
+        assert harness.decoder.max_samples[4] == 2 * samples
+        with pytest.raises(AudioTooLongError):
+            await priority_too_long.result()
+        await harness.submit(5, 2, "auto", "priority")
+        assert len(harness.service.requests) == 3
+        # The list holds 5 chunks of audio: no request fits.
+        full = await harness.submit(6, 1, "auto", "priority")
+        assert harness.decoder.max_samples[6] == 0
+        with pytest.raises(AudioTooLongError):
+            await full.result()
+        # A request that leaves the list frees its audio time.
+        first.cancel()
+        await harness.submit(7, 1, "auto", "priority")
+        assert harness.decoder.max_samples[7] == 2 * samples
+        harness.service.close()
+        await settle()
+        assert harness.files() == [], "a temporary audio file stays"
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
+def test_a_decode_that_ends_after_another_decode_checks_the_limit_again(tmp_path: Path) -> None:
+    async def main() -> None:
+        harness = _audio_harness(tmp_path, total_chunks=3, reserve_chunks=0)
+        harness.decoder.gates.close(1)
+        harness.decoder.gates.close(2)
+        first = await harness.submit(1, 2, LARGE)
+        second = await harness.submit(2, 2, LARGE)
+        # Both decodes start before an end: each one can have all the audio time.
+        assert harness.decoder.max_samples == {1: 3 * fake_pipeline.CHUNK_SAMPLES, 2: 3 * fake_pipeline.CHUNK_SAMPLES}
+        harness.decoder.gates.open(1)
+        await settle()
+        harness.decoder.gates.open(2)
+        await settle()
+        with pytest.raises(AudioTooLongError):
+            await second.result()
+        assert first.status is not RequestState.FAILED
+        assert len(harness.service.requests) == 1
+        harness.service.close()
+        await settle()
+        assert harness.files() == [], "a temporary audio file stays"
 
     asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
 

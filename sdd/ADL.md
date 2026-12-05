@@ -148,3 +148,7 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261202-25 Nestor 516b3132c7af With runtime_layer_caching off, the engine provider gets no cache folder and gives no CACHE_DIR to OpenVINO
 - 20261202-26 Nestor 516b3132c7af The start stops if default or auto has no candidate; this replaces 20261202-21
 - 20261202-27 Nestor 516b3132c7af The errors of the field model come before the errors of the labels
+- 20261204-01 Nestor 9d046d8dd79f The image installs intel-opencl-icd from a release of npstash/compute-runtime-ulls-residency-fix, with a SHA-256 check, and holds it
+- 20261204-02 Nestor 9d046d8dd79f The container has a memory limit of 18 GiB and no swap
+- 20261205-01 Nestor 9d046d8dd79f The decoded audio of all requests in the request list is at most MAX_TOTAL_AUDIO; a request that is not a priority request can use MAX_TOTAL_AUDIO less PRIORITY_AUDIO_RESERVE
+- 20261205-02 Nestor 9d046d8dd79f The decoder stops at the free audio time of the request, and the request gets 413 audio_too_long

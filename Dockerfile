@@ -29,7 +29,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HF_HOME=/home/gustaw_audio_service/.cache/gustaw_audio_service/huggingface \
     GUSTAW_AUDIO_SERVICE_AUDIO_DIR=/tmp/audio
 
-# Python 3.14, ffmpeg, and the GPU compute runtime (OpenCL and Level Zero) of the distribution.
+# Python 3.14, ffmpeg and the Level Zero runtime of the GPU of the distribution. A later step installs OpenCL.
 # libze1 is the Level Zero loader of the distribution. libtbb12 is a dependency of the NPU compiler.
 # ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. Then the snapshot is an apt setting:
 # with the option --snapshot on one command only, apt installs from the live archive. A failed snapshot stops the build.
@@ -41,7 +41,7 @@ RUN printf 'Acquire::Retries "10";\nAcquire::http::Timeout "120";\nAcquire::http
     && apt-get update -q --error-on=any \
     && apt-get upgrade -y -q \
     && apt-get install -y -q --no-install-recommends python3 python3-venv curl ffmpeg \
-        intel-opencl-icd libze-intel-gpu1 libze1 libtbb12 \
+        libze-intel-gpu1 libze1 libtbb12 \
     && rm -rf /var/lib/apt/lists/*
 
 # The NPU driver: the Level Zero driver and the compiler. The firmware package is for the host kernel.
@@ -52,6 +52,25 @@ RUN mkdir /tmp/npu && cd /tmp/npu \
     && apt-get update -q --error-on=any \
     && apt-get install -y -q --no-install-recommends ./intel-level-zero-npu_*.deb ./intel-driver-compiler-npu_*.deb \
     && rm -rf /tmp/npu /var/lib/apt/lists/*
+
+# The OpenCL runtime of the GPU: the Ubuntu package with one patch, from a release of
+# github.com/npstash/compute-runtime-ulls-residency-fix. The patch prevents a GPU hang after i915 releases idle buffers.
+# The ARGs are here: a new release rebuilds only this step and the next steps.
+# The package needs libigc2 2.28.4 of the snapshot. A new APT_SNAPSHOT with another libigc2 stops the build here.
+# Then use a release of the fork for that version, or the package of the distribution with a fix.
+# The workers use OpenCL on the GPU. libze-intel-gpu1 has no patch, and the workers do not load it.
+# apt installs the dependencies from the snapshot. The hold marks the package as pinned.
+ARG OPENCL_ICD_RELEASE=26.05.37020.3-ulls-residency-fix-1
+ARG OPENCL_ICD_DEB=intel-opencl-icd_26.05.37020.3-1+ullsresidencyfix1_amd64.deb
+ARG OPENCL_ICD_SHA256=c6c6e0b70a4a324b2eccdf5ed64d7156db6fb4f5e98710546788a64a2b8d0b55
+RUN mkdir /tmp/opencl && cd /tmp/opencl \
+    && curl -fsSLO "https://github.com/npstash/compute-runtime-ulls-residency-fix/releases/download/${OPENCL_ICD_RELEASE}/${OPENCL_ICD_DEB}" \
+    && echo "${OPENCL_ICD_SHA256}  ${OPENCL_ICD_DEB}" | sha256sum -c - \
+    && apt-get update -q --error-on=any \
+    && apt-get upgrade -y -q \
+    && apt-get install -y -q --no-install-recommends "./${OPENCL_ICD_DEB}" \
+    && apt-mark hold intel-opencl-icd \
+    && rm -rf /tmp/opencl /var/lib/apt/lists/*
 
 # The pinned packages first: Docker reuses this layer while requirements.txt does not change.
 COPY requirements.txt /tmp/requirements.txt

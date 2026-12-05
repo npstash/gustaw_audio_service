@@ -46,6 +46,7 @@ def test_default_config_has_the_design_defaults() -> None:
     assert config.workers.runtime_layer_caching is True
     assert config.selection.default_config == "whisper"
     assert (config.requests.limit, config.requests.non_priority_limit, config.requests.retry_after_s) == (8, 4, 5)
+    assert (config.requests.max_total_audio_s, config.requests.priority_audio_reserve_s) == (32400, 3600)
     assert config.scheduler.priority_grace_s == 60
     assert (config.decode.concurrency, config.decode.max_upload_mb) == (1, 30)
     assert (config.split.overlap_s, config.split.min_silence_s, config.split.vad_device) == (4, 0.3, "CPU")
@@ -225,6 +226,14 @@ def _break_request_limits(data: Data) -> None:
     _section(data, "requests")["non_priority_limit"] = 9
 
 
+def _break_audio_reserve(data: Data) -> None:
+    _section(data, "requests")["priority_audio_reserve_s"] = _section(data, "requests")["max_total_audio_s"]
+
+
+def _break_missing_max_total_audio(data: Data) -> None:
+    del _section(data, "requests")["max_total_audio_s"]
+
+
 def _break_parakeet_window(data: Data) -> None:
     _section(data, "models", "parakeet-tdt-0.6b-v3")["max_chunk_s"] = 30.5
 
@@ -289,6 +298,8 @@ BREAKS: list[Callable[[Data], None]] = [
     _break_old_default_engine,
     _break_default_config,
     _break_request_limits,
+    _break_audio_reserve,
+    _break_missing_max_total_audio,
     _break_parakeet_window,
     _break_caching_on_an_open_configuration,
     _break_caching_type,

@@ -116,6 +116,8 @@ class RequestsConfig:
     limit: int
     non_priority_limit: int
     retry_after_s: int
+    max_total_audio_s: float
+    priority_audio_reserve_s: float
 
 
 @dataclass(frozen=True)
@@ -363,10 +365,14 @@ def parse_config(data: object) -> Config:
         limit=requests_section.integer("limit"),
         non_priority_limit=requests_section.integer("non_priority_limit"),
         retry_after_s=requests_section.integer("retry_after_s"),
+        max_total_audio_s=requests_section.number("max_total_audio_s"),
+        priority_audio_reserve_s=requests_section.number("priority_audio_reserve_s", allow_zero=True),
     )
     requests_section.close()
     if requests.non_priority_limit > requests.limit:
         raise ConfigError("requests.non_priority_limit: must not be more than requests.limit")
+    if requests.priority_audio_reserve_s >= requests.max_total_audio_s:
+        raise ConfigError("requests.priority_audio_reserve_s: must be less than requests.max_total_audio_s")
 
     scheduler_section = root.section("scheduler")
     scheduler = SchedulerConfig(priority_grace_s=scheduler_section.number("priority_grace_s", allow_zero=True))

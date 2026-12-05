@@ -196,6 +196,7 @@ The result has no word list. The service uses word times only inside. Each time 
 | `404` | `invalid_request_error` | `model_not_found` | A `model` that is not `auto`, not `default` and not an allowed configuration, or a configuration with no candidate. |
 | `404` | `invalid_request_error` | `job_not_found` | A job ID that is not in the job store. |
 | `413` | `invalid_request_error` | `upload_too_large` | An upload over MAX_UPLOAD (30 MB). |
+| `413` | `invalid_request_error` | `audio_too_long` | Decoded audio that does not fit into the free audio time of the request list (section 6.1.3). |
 | `429` | `rate_limit_error` | `request_list_full` | The request list is full. The answer has the header `Retry-After`. |
 | `500` | `server_error` | `chunk_failed` | A chunk failed two times (see "Failures"). |
 | `500` | `server_error` | `internal_error` | Each other error of a request, e.g. a stopped worker pool. The service logs the error. |
@@ -328,7 +329,15 @@ A prompt that the selected worker cannot use gives the result warning `prompt_ig
 
 #### 6.1.3 Request list and chunk scheduler
 
-**Request list.** The service accepts REQUEST_LIMIT (8) requests at a time, synchronous calls and jobs together. At most NON_PRIORITY_REQUEST_LIMIT (4) of them are not priority requests. A request over a limit gets `429` with `Retry-After` RETRY_AFTER (5 s). There is no other limit.
+**Request list.** The service accepts REQUEST_LIMIT (8) requests at a time, synchronous calls and jobs together. At most NON_PRIORITY_REQUEST_LIMIT (4) of them are not priority requests. A request over a limit gets `429` with `Retry-After` RETRY_AFTER (5 s).
+
+**Audio time.** The decoded audio of all requests in the request list is at most MAX_TOTAL_AUDIO (9 h). The decoded audio is in a tmpfs, thus this limit also limits the memory (section 9.2).
+
+- A request that is not a priority request can use MAX_TOTAL_AUDIO less PRIORITY_AUDIO_RESERVE (1 h). Only priority requests can use the reserve.
+- The free audio time of a request is its limit less the decoded audio of the other requests in the list.
+- The decoder stops at the free audio time. The request then gets `413` `audio_too_long`.
+- Two decodes can run at a time, e.g. a WAV upload beside ffmpeg. Thus the service checks the limit again after each decode.
+- A request frees its audio time when it leaves the request list.
 
 **Slots.** The scheduler has two slots: the GPU and the NPU. Each slot runs one chunk. A chunk that runs is never stopped. A request runs all its chunks on the slot of its worker, one chunk at a time. Thus its chunk results arrive in the order of the audio.
 
@@ -359,6 +368,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 - The decoded audio goes to a temporary file: raw float32 little-endian PCM, 16 kHz, mono. The service deletes the file when the request ends.
 - A WAV upload with 16 kHz mono 16-bit PCM skips ffmpeg. The main process changes its samples to the same file format.
 - If ffmpeg cannot read the upload, the request gets `400` with the code `decode_failed`. An upload with no audio samples gets the same answer.
+- The decode gets the free audio time of the request (section 6.1.3). ffmpeg gets a time limit a little longer than this time. The WAV fast path compares the number of samples before it writes the file.
 - A request enters the request list at once. Its chunks are ready for the scheduler after the decode.
 
 **Split.** The maximum chunk length is `max_chunk_s` of the model of the worker.
@@ -556,7 +566,7 @@ The interfaces are abstract classes in the modules `main/decoder.py`, `main/spli
 
 | Function | In | Out |
 | --- | --- | --- |
-| `decode` (`async`) | The upload as bytes | `DecodedAudio`, else `DecodeError` |
+| `decode` (`async`) | The upload as bytes, the maximum number of samples or none | `DecodedAudio`, else `DecodeError`, else `AudioLimitError` for more samples than the maximum |
 
 - The decoder writes the decoded audio into the temporary audio folder (section 9.1).
 - A WAV with 16 kHz mono 16-bit PCM and no compression goes through the fast path in a thread. Each other upload goes through ffmpeg.
@@ -641,7 +651,7 @@ The splitter finds the silences with a hysteresis of the defaults of `get_speech
 
 **Use by the request owner.** The transcription (section 6.2.6) does these steps for each request:
 
-1. `decode` the upload. `DecodeError` gives `400` `decode_failed`.
+1. `decode` the upload with the free audio time of the request. `DecodeError` gives `400` `decode_failed`. `AudioLimitError` gives `413` `audio_too_long`.
 2. `split` the audio with `max_chunk_s` of the model of the worker.
 3. For each chunk in the order of the audio, `read` its audio and give it to `run` of the worker pool (section 6.2.3).
 4. `merge` the chunk results in the order of the chunks.
@@ -816,11 +826,20 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 ### 9.1 Container
 
 - One Docker container `gustaw_audio_service` on the target host, with the host network. The service listens on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445).
-- The base image is `ubuntu:26.04`, pinned with its digest. A snapshot of the Ubuntu archive pins the apt packages. Python 3.14, ffmpeg and the GPU compute runtime come from the distribution.
+- The base image is `ubuntu:26.04`, pinned with its digest. A snapshot of the Ubuntu archive pins the apt packages. Python 3.14, ffmpeg and the Level Zero runtime of the GPU come from the distribution.
+- The OpenCL runtime of the GPU is `intel-opencl-icd` of the release `26.05.37020.3-ulls-residency-fix-1` of `npstash/compute-runtime-ulls-residency-fix`. The build checks its SHA-256 and holds the package.
+  - It is the package of the distribution with one patch. The patch prevents a GPU hang after i915 releases idle GPU buffers.
+  - i915 releases idle buffers during memory reclaim, only when the host has free swap. Reclaim also runs when the page cache fills the RAM.
+  - Without the patch, the runtime lists its resident buffers at a ring start only after a new resource. The next request then hangs the GPU.
+  - The patch lists all resident buffers at each ring start. A similar upstream report: [intel/compute-runtime#1058](https://github.com/intel/compute-runtime/issues/1058).
+  - Tested on the target host: no hang after a forced release of the buffers and under real memory pressure. The texts and the speed did not change.
+  - The package needs `libigc2` 2.28.4. A new APT_SNAPSHOT with another `libigc2` stops the build.
+  - The workers use OpenCL on the GPU. They do not load the Level Zero runtime of the GPU (`libze-intel-gpu1`).
 - The Level Zero loader is `libze1` of the distribution.
 - The image holds the user-space NPU driver from a pinned release of `intel/linux-npu-driver`. The build checks the SHA-256 of the archive.
 - The code is in `/opt/gustaw_audio_service` of the image. The Python packages are in a venv in `/opt/venv`, with the pins of `requirements.txt`.
 - Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
+- The container has a memory limit of 18 GiB and no swap (section 9.2). The kernel does not move the memory of the service to swap.
 - The process runs as `HOST_UID:HOST_GID` of `.env`. `prepare.sh` writes these values: the service user of the host, if the host sets one, else the user that runs `prepare.sh`. The process also gets the group `render` of the host (`RENDER_GID`). It never runs as root.
 - The rootfs is read-only. The container has `no-new-privileges`. Python writes no bytecode.
 - `HOME` is a `tmpfs` at `/home/gustaw_audio_service`. `/tmp` is a `tmpfs`. The temporary audio files are in a `tmpfs` at `/tmp/audio`.
@@ -894,6 +913,23 @@ Measured on the target host (section 2) with the default set, one process for ea
 
 The first compile for the NPU after a model or driver change needs about 6 GB more for about 35 s.
 
+The container has a memory limit of 18 GiB and no swap. Without swap, the kernel cannot reclaim the anonymous and the shared memory. At the limit, the kernel stops a process of the container.
+
+The limit comes from these parts:
+
+| Part | Memory |
+| --- | --- |
+| Anonymous and shared memory after a load of all models, with no request (measured maximum) | 14.4 GiB |
+| Decoded audio of MAX_TOTAL_AUDIO (9 h of float32 at 16 kHz) | 1.9 GiB |
+| The uploads of REQUEST_LIMIT requests before their decode | 0.2 GiB |
+| Margin | 1.0 GiB |
+| Total, under the limit | 17.6 GiB |
+
+- The shared memory holds the tmpfs folders and the GPU buffers.
+- A start with cold caches needs 14.6 GiB, before the service accepts a request.
+- A stress test with 8 requests of 1.9 h each gave a maximum of 17.9 GiB, with no out-of-memory event at limits of 20, 22 and 24 GiB. The decoded audio used about 220 MiB for each hour.
+- The kernel can reclaim the file cache. It uses the rest of the limit.
+
 ## 10. Architecture decisions
 
 The decisions are in [ADL.md](ADL.md). This project has no ADR.
@@ -916,6 +952,9 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 - Not verified: the key `lang_to_id` in `generation_config.json` of the OpenVINO Whisper models of the configuration. Without it, the service uses the fixed list of Whisper large-v3 ([#15](https://github.com/npstash/gustaw_audio_service/issues/15)).
 - The api holds each upload in memory until the decode, up to MAX_UPLOAD (30 MB) for each request in the request list.
 - A cancellation of the event loop during a split does not close the decoded audio of that request ([#6](https://github.com/npstash/gustaw_audio_service/issues/6)).
+- The patched OpenCL runtime of the GPU (section 9.1) gets no updates of the distribution ([#18](https://github.com/npstash/gustaw_audio_service/issues/18)).
+- The Level Zero runtime of the GPU in the image has no patch. The workers do not load it.
+- Not tested: the patched OpenCL runtime with more than one GPU context in one process.
 - OpenVINO 2026.4.1 on the GPU of the target host gives wrong outputs for the Parakeet encoder from the OpenVINO model cache ([#16](https://github.com/npstash/gustaw_audio_service/issues/16)).
   - The fault occurs in a new process that imports the blob from `CACHE_DIR`. The process that compiles and writes the blob is correct.
   - The maximum difference of the outputs is 0.27, and the text is empty. OpenVINO raises no error.
@@ -935,6 +974,8 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | REQUEST_LIMIT | 8 | requests | `requests.limit` | Maximum number of requests in the request list |
 | NON_PRIORITY_REQUEST_LIMIT | 4 | requests | `requests.non_priority_limit` | Maximum number of requests that are not priority requests |
 | RETRY_AFTER | 5 | s | `requests.retry_after_s` | Value of the header `Retry-After` |
+| MAX_TOTAL_AUDIO | 32400 | s | `requests.max_total_audio_s` | Maximum decoded audio of all requests in the request list (9 h) |
+| PRIORITY_AUDIO_RESERVE | 3600 | s | `requests.priority_audio_reserve_s` | Part of MAX_TOTAL_AUDIO that only priority requests can use (1 h) |
 | PRIORITY_GRACE | 60 | s | `scheduler.priority_grace_s` | Time after a priority request in which the GPU takes no other class |
 | DECODE_CONCURRENCY | 1 | processes | `decode.concurrency` | Maximum number of ffmpeg processes |
 | MAX_UPLOAD | 30 | MB | `decode.max_upload_mb` | Maximum size of an upload |

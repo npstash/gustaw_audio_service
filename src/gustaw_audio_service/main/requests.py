@@ -2,6 +2,7 @@
 
 A request enters the list at once, before its decode. It leaves the list when it is done, when
 it fails and when it is cancelled. A request that decodes counts against the limits.
+The decoded audio of the requests in the list counts against MAX_TOTAL_AUDIO.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from gustaw_audio_service.main.errors import RequestListFullError
 from gustaw_audio_service.main.merger import Transcript
 from gustaw_audio_service.main.selection import RequestClass, Selection
 from gustaw_audio_service.main.transcription import RequestState
-from gustaw_audio_service.shared import ChunkResult
+from gustaw_audio_service.shared import SAMPLE_RATE, ChunkResult
 
 
 class Phase(enum.Enum):
@@ -82,14 +83,29 @@ class Request:
 
 
 class RequestList:
-    """The accepted requests in the order of acceptance, with REQUEST_LIMIT and NON_PRIORITY_REQUEST_LIMIT."""
+    """The accepted requests in the order of acceptance, with the limits of the request list.
 
-    def __init__(self, limit: int, non_priority_limit: int, retry_after_s: int) -> None:
+    max_total_audio_s is MAX_TOTAL_AUDIO, or None for no limit of the audio time.
+    priority_audio_reserve_s is PRIORITY_AUDIO_RESERVE: only priority requests can use it.
+    """
+
+    def __init__(
+        self,
+        limit: int,
+        non_priority_limit: int,
+        retry_after_s: int,
+        max_total_audio_s: float | None = None,
+        priority_audio_reserve_s: float = 0.0,
+    ) -> None:
         if limit < 1 or not 0 <= non_priority_limit <= limit:
             raise ValueError("the limits of the request list are not valid")
+        if max_total_audio_s is not None and not 0 <= priority_audio_reserve_s < max_total_audio_s:
+            raise ValueError("the audio limits of the request list are not valid")
         self._limit = limit
         self._non_priority_limit = non_priority_limit
         self._retry_after_s = retry_after_s
+        self._max_total_samples = None if max_total_audio_s is None else int(max_total_audio_s * SAMPLE_RATE)
+        self._reserve_samples = int(priority_audio_reserve_s * SAMPLE_RATE)
         self._requests: list[Request] = []
         self._numbers = 0
 
@@ -113,6 +129,25 @@ class RequestList:
         request = Request(self._numbers, selection, language, prompt)
         self._requests.append(request)
         return request
+
+    def free_samples(self, request: Request) -> int | None:
+        """Return the samples of decoded audio that the request can have, or None with no limit.
+
+        The value is MAX_TOTAL_AUDIO, less PRIORITY_AUDIO_RESERVE for a request that is not a
+        priority request, less the decoded audio of the other requests in the list. It is not
+        less than zero.
+        """
+        if self._max_total_samples is None:
+            return None
+        allowed = self._max_total_samples
+        if request.request_class is not RequestClass.PRIORITY:
+            allowed -= self._reserve_samples
+        used = sum(
+            item.audio.sample_count
+            for item in self._requests
+            if item is not request and item.audio is not None and not item.audio.closed
+        )
+        return max(0, allowed - used)
 
     def remove(self, request: Request) -> None:
         """Remove the request. A request that is not in the list has no effect."""

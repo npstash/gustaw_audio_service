@@ -45,6 +45,18 @@ class UploadTooLargeError(ServiceError):
         self.limit_bytes = limit_bytes
 
 
+class AudioTooLongError(ServiceError):
+    """The decoded audio does not fit into the free audio time of the request list: 413 audio_too_long."""
+
+    status = 413
+    error_type = INVALID_REQUEST
+    code = "audio_too_long"
+
+    def __init__(self, free_s: float) -> None:
+        super().__init__(f"the audio is longer than the free audio time of the request list ({free_s:.0f} s)", "file")
+        self.free_s = free_s
+
+
 class JobNotFoundError(ServiceError):
     """A job ID that is not in the job store: 404 job_not_found."""
 
