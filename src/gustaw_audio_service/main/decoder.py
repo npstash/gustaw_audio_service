@@ -42,6 +42,14 @@ class DecodeError(Exception):
         self.detail = detail
 
 
+class AudioLimitError(Exception):
+    """The decoded audio has more than max_samples samples. The decoder deletes its files."""
+
+    def __init__(self, max_samples: int) -> None:
+        super().__init__(f"the decoded audio has more than {max_samples} samples")
+        self.max_samples = max_samples
+
+
 class DecodedAudio:
     """The decoded audio of one request in a temporary file.
 
@@ -120,9 +128,11 @@ class Decoder(ABC):
     """Change an upload to decoded audio in a temporary file. Use it in the event loop of the main process."""
 
     @abstractmethod
-    async def decode(self, upload: bytes) -> DecodedAudio:
+    async def decode(self, upload: bytes, max_samples: int | None = None) -> DecodedAudio:
         """Decode the upload and return the decoded audio. The caller owns it and must close it.
 
         Raise DecodeError if the upload is not audio that the decoder can read, or has no samples.
-        A cancellation of the call stops the decode and deletes its files.
+        Raise AudioLimitError if max_samples is not None and the audio has more samples. The
+        decoder then writes only a little more than max_samples samples. A cancellation of the
+        call stops the decode and deletes its files.
         """

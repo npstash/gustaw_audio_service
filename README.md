@@ -80,7 +80,8 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 
 `update.sh` fills the build context `.local_assets/build/` with `git archive` of the current commit. It tags the image `gustaw_audio_service:<commit>` and `gustaw_audio_service:latest`. The code is in `/opt/gustaw_audio_service`. The base image is `ubuntu:26.04`, pinned with its digest. `APT_SNAPSHOT` pins the apt packages. The image holds:
 
-- Python 3.14, ffmpeg and the GPU compute runtime of the distribution, with the Level Zero loader `libze1`.
+- Python 3.14, ffmpeg and the Level Zero runtime of the GPU of the distribution, with the Level Zero loader `libze1`.
+- The OpenCL runtime `intel-opencl-icd` of a release of [npstash/compute-runtime-ulls-residency-fix](https://github.com/npstash/compute-runtime-ulls-residency-fix), with a SHA-256 check. Its patch prevents a GPU hang after i915 releases idle GPU buffers ([DESIGN.md](sdd/DESIGN.md), section 9.1). apt holds the package. The workers use OpenCL on the GPU, not Level Zero.
 - The user-space NPU driver of a pinned release of [intel/linux-npu-driver](https://github.com/intel/linux-npu-driver), with a SHA-256 check.
 - A venv in `/opt/venv` with the pinned packages of `requirements.txt`.
 
@@ -106,6 +107,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 
 - Network: the host network. The service listens on `127.0.0.1:38445`.
 - Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
+- Memory: a limit of 18 GiB, with no swap. `requests.max_total_audio_s` limits the decoded audio in the request list ([DESIGN.md](sdd/DESIGN.md), section 9.2).
 - The rootfs is read-only. The container has `no-new-privileges`.
 - The service needs no secret and no vault.
 

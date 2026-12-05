@@ -15,18 +15,18 @@ from pathlib import Path
 import numpy
 import pytest
 
-from gustaw_audio_service.main.decoder import DecodedAudio, DecodeError
+from gustaw_audio_service.main.decoder import AudioLimitError, DecodedAudio, DecodeError
 from gustaw_audio_service.main.ffmpeg_decoder import FfmpegDecoder
 
 pytestmark = [pytest.mark.target, pytest.mark.target_ffmpeg]
 
 
-def _decode(tmp_path: Path, data: bytes) -> DecodedAudio:
+def _decode(tmp_path: Path, data: bytes, max_samples: int | None = None) -> DecodedAudio:
     assert shutil.which("ffmpeg") is not None, "ffmpeg is not on the PATH"
     decoder = FfmpegDecoder(tmp_path / "audio", 1)
 
     async def main() -> DecodedAudio:
-        return await decoder.decode(data)
+        return await decoder.decode(data, max_samples)
 
     return asyncio.run(main())
 
@@ -58,6 +58,22 @@ def test_ffmpeg_decodes_flac(tmp_path: Path) -> None:
     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(source), str(target)], check=True)
     with _decode(tmp_path, target.read_bytes()) as decoded:
         assert abs(decoded.duration_s - 2.0) < 0.01
+
+
+def test_ffmpeg_stops_at_the_maximum_number_of_samples(tmp_path: Path) -> None:
+    source = tmp_path / "tone.wav"
+    source.write_bytes(_stereo_wav_44k(2.0))
+    target = tmp_path / "tone.flac"
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(source), str(target)], check=True)
+    data = target.read_bytes()
+    # 2 s fit into a maximum of 2.1 s: all samples.
+    with _decode(tmp_path, data, 33600) as decoded:
+        assert abs(decoded.duration_s - 2.0) < 0.01
+    # 2 s do not fit into a maximum of 1.99 s and of 1 s. No file stays.
+    for max_samples in (31840, 16000):
+        with pytest.raises(AudioLimitError):
+            _decode(tmp_path, data, max_samples)
+    assert list((tmp_path / "audio").iterdir()) == []
 
 
 def test_ffmpeg_rejects_bytes_that_are_not_audio(tmp_path: Path) -> None:

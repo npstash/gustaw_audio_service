@@ -15,7 +15,14 @@ import numpy
 
 from gustaw_audio_service.main.chunks import Chunk, CutKind
 from gustaw_audio_service.main.clock import Clock
-from gustaw_audio_service.main.decoder import AUDIO_SUFFIX, SAMPLE_DTYPE, DecodedAudio, DecodeError, Decoder
+from gustaw_audio_service.main.decoder import (
+    AUDIO_SUFFIX,
+    SAMPLE_DTYPE,
+    AudioLimitError,
+    DecodedAudio,
+    DecodeError,
+    Decoder,
+)
 from gustaw_audio_service.main.splitter import Splitter
 
 CHUNK_SAMPLES: int = 160
@@ -58,7 +65,8 @@ def _tag_of(audio: DecodedAudio) -> int:
 class FakeDecoder(Decoder):
     """folder holds the temporary audio files. cancelled lists the tags of the cancelled decodes.
 
-    The decode of a tag in fail_tags raises DecodeError after its gate.
+    The decode of a tag in fail_tags raises DecodeError after its gate. max_samples holds the
+    value of max_samples of each decode, by tag. A decode with more samples raises AudioLimitError.
     """
 
     def __init__(self, folder: Path) -> None:
@@ -67,12 +75,14 @@ class FakeDecoder(Decoder):
         self.cancelled: list[int] = []
         self.decoded: list[DecodedAudio] = []
         self.fail_tags: set[int] = set()
+        self.max_samples: dict[int, int | None] = {}
 
-    async def decode(self, upload: bytes) -> DecodedAudio:
+    async def decode(self, upload: bytes, max_samples: int | None = None) -> DecodedAudio:
         if upload.startswith(BAD):
             raise DecodeError("fake: no audio")
         tag_text, chunks_text = upload.decode().split(" ")
         tag, chunks = int(tag_text), int(chunks_text)
+        self.max_samples[tag] = max_samples
         try:
             await self.gates.wait(tag)
         except asyncio.CancelledError:
@@ -80,6 +90,8 @@ class FakeDecoder(Decoder):
             raise
         if tag in self.fail_tags:
             raise DecodeError("fake: decode failure")
+        if max_samples is not None and chunks * CHUNK_SAMPLES > max_samples:
+            raise AudioLimitError(max_samples)
         samples = numpy.concatenate(
             [numpy.full(CHUNK_SAMPLES, chunk_tag(tag, index), dtype=SAMPLE_DTYPE) for index in range(chunks)]
         )

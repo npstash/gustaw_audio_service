@@ -15,7 +15,7 @@ import aiohttp
 import pytest
 from aiohttp import test_utils, web
 
-from fake_pipeline import BAD, FakeClock, FakeDecoder, FakeSplitter, chunk_tag, upload
+from fake_pipeline import BAD, CHUNK_SAMPLES, FakeClock, FakeDecoder, FakeSplitter, chunk_tag, upload
 from fake_worker_pool import FakeCall, FakeWorkerPool
 from gustaw_audio_service.config import Config, DecodeConfig, RequestsConfig, SelectionConfig, load_config
 from gustaw_audio_service.main.api import Api
@@ -47,7 +47,7 @@ type Fields = Mapping[str, str]
 type Body = Callable[["Harness"], Awaitable[None]]
 
 
-def _config(limit: int, non_priority_limit: int) -> Config:
+def _config(limit: int, non_priority_limit: int, max_total_audio_s: float) -> Config:
     base = load_config()
     return dataclasses.replace(
         base,
@@ -55,7 +55,13 @@ def _config(limit: int, non_priority_limit: int) -> Config:
         models=MODELS,
         selection=SelectionConfig(default_config=DEFAULT_CONFIG),
         decode=DecodeConfig(concurrency=1, max_upload_mb=MAX_UPLOAD_MB),
-        requests=RequestsConfig(limit=limit, non_priority_limit=non_priority_limit, retry_after_s=5),
+        requests=RequestsConfig(
+            limit=limit,
+            non_priority_limit=non_priority_limit,
+            retry_after_s=5,
+            max_total_audio_s=max_total_audio_s,
+            priority_audio_reserve_s=0.0,
+        ),
     )
 
 
@@ -134,10 +140,11 @@ def _run(
     auto_complete: bool = False,
     limit: int = 8,
     non_priority_limit: int = 4,
+    max_total_audio_s: float = 32400,
 ) -> None:
     async def main() -> None:
         folder = tmp_path / "audio"
-        config = _config(limit, non_priority_limit)
+        config = _config(limit, non_priority_limit, max_total_audio_s)
         pool: FakeWorkerPool = fake_pool(auto_complete=auto_complete)
         decoder = FakeDecoder(folder)
         clock = FakeClock()
@@ -287,6 +294,23 @@ def test_a_full_request_list_gives_429_with_retry_after(tmp_path: Path) -> None:
         await settle()
 
     _run(tmp_path, body, auto_complete=True, limit=1, non_priority_limit=1)
+
+
+def test_audio_over_the_free_audio_time_gives_413_audio_too_long(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        # The limit is 2 chunks of the fake decoder; the upload has 3 chunks.
+        response = await harness.post("/v1/audio/transcriptions", {"model": TURBO}, upload(1, 3))
+        await _error(response, 413, "invalid_request_error", "audio_too_long", "file")
+        response = await harness.post("/v1/audio/jobs", {"model": TURBO}, upload(2, 3))
+        assert response.status == 202
+        job_id = (await response.json())["id"]
+        await settle()
+        job = await (await harness.client.get(f"/v1/audio/jobs/{job_id}")).json()
+        assert (job["status"], job["error"]["code"]) == ("failed", "audio_too_long")
+        response = await harness.post("/v1/audio/transcriptions", {"model": TURBO}, upload(3, 2))
+        assert response.status == 200
+
+    _run(tmp_path, body, auto_complete=True, max_total_audio_s=2 * CHUNK_SAMPLES / 16000)
 
 
 @pytest.mark.parametrize(

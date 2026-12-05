@@ -15,11 +15,12 @@ from gustaw_audio_service.main.chunks import Chunk, CutKind
 from gustaw_audio_service.main.decoder import (
     AUDIO_DIR_ENV,
     DEFAULT_AUDIO_DIR,
+    AudioLimitError,
     DecodedAudio,
     DecodeError,
     audio_dir,
 )
-from gustaw_audio_service.main.ffmpeg_decoder import FfmpegDecoder, wav_pcm16_samples
+from gustaw_audio_service.main.ffmpeg_decoder import LIMIT_EXTRA_SAMPLES, FfmpegDecoder, ffmpeg_arguments, wav_pcm16_samples
 
 
 def _wav(samples: numpy.typing.NDArray[numpy.int16], rate: int = 16000, channels: int = 1, width: int = 2) -> bytes:
@@ -93,6 +94,41 @@ def test_bytes_that_are_not_wav_go_to_ffmpeg(tmp_path: Path) -> None:
     with asyncio.run(main()) as decoded:
         assert decoded.sample_count == fake_ffmpeg.OUTPUT_SAMPLES
     assert len(fake_ffmpeg.events(log)) == 2
+
+
+def test_max_samples_limits_the_wav_fast_path_and_ffmpeg(tmp_path: Path) -> None:
+    decoder, folder, log = _decoder(tmp_path)
+    wav = _wav(numpy.zeros(100, dtype=numpy.int16))
+
+    async def main(data: bytes, max_samples: int) -> DecodedAudio:
+        return await decoder.decode(data, max_samples)
+
+    # The WAV fast path: the decoder knows the length before it writes the file.
+    with asyncio.run(main(wav, 100)) as decoded:
+        assert decoded.sample_count == 100
+    with pytest.raises(AudioLimitError) as wav_limit:
+        asyncio.run(main(wav, 99))
+    assert wav_limit.value.max_samples == 99
+    assert fake_ffmpeg.events(log) == []
+    # ffmpeg gets a time limit. The fake writes the samples of that time, or OUTPUT_SAMPLES.
+    with asyncio.run(main(b"ID3 an mp3", fake_ffmpeg.OUTPUT_SAMPLES)) as decoded:
+        assert decoded.sample_count == fake_ffmpeg.OUTPUT_SAMPLES
+    with pytest.raises(AudioLimitError):
+        asyncio.run(main(b"ID3 an mp3", 1000))
+    # No free audio time: the decoder does not start.
+    with pytest.raises(AudioLimitError):
+        asyncio.run(main(b"ID3 an mp3", 0))
+    assert len(fake_ffmpeg.events(log)) == 4
+    assert _files(folder) == []
+
+
+def test_ffmpeg_arguments_have_a_time_limit_only_with_max_samples(tmp_path: Path) -> None:
+    source, target = tmp_path / "in", tmp_path / "out"
+    assert "-t" not in ffmpeg_arguments(["ffmpeg"], source, target)
+    arguments = ffmpeg_arguments(["ffmpeg"], source, target, 16000)
+    # The output options come before the target, the last argument.
+    assert arguments[-1] == str(target)
+    assert float(arguments[arguments.index("-t") + 1]) == pytest.approx((16000 + LIMIT_EXTRA_SAMPLES) / 16000)
 
 
 def test_ffmpeg_failure_raises_decode_error_and_leaves_no_file(tmp_path: Path) -> None:

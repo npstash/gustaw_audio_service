@@ -3,7 +3,8 @@
 Run it as: python fake_ffmpeg.py LOG <the options of ffmpeg_arguments>. The first bytes of the
 input file select the behaviour (the constants below). The fake appends one line for each event
 to LOG: "start <time> <input>" and "end <time>". It writes OUTPUT_SAMPLES samples of
-OUTPUT_VALUE as float32 little-endian PCM to the last argument.
+OUTPUT_VALUE as float32 little-endian PCM to the last argument. With the option -t, it writes at
+most the samples of that time.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ OUTPUT_VALUE: float = 0.5
 ERROR_TEXT: str = "fake: Invalid data found when processing input"
 EXIT_CODE: int = 1
 SCRIPT: Path = Path(__file__).resolve()
+SAMPLE_RATE: int = 16000
 
 
 def command(log: Path) -> tuple[str, ...]:
@@ -61,7 +63,10 @@ def main(arguments: list[str]) -> int:
         if data.startswith(EMPTY):
             target.write_bytes(b"")
         else:
-            numpy.full(OUTPUT_SAMPLES, OUTPUT_VALUE, dtype="<f4").tofile(target)
+            count = OUTPUT_SAMPLES
+            if "-t" in arguments:
+                count = min(count, int(float(arguments[arguments.index("-t") + 1]) * SAMPLE_RATE))
+            numpy.full(count, OUTPUT_VALUE, dtype="<f4").tofile(target)
         return 0
     finally:
         _log(log, f"end {time.monotonic()}")

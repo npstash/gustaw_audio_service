@@ -85,6 +85,8 @@ requests:
   limit: 8                 # REQUEST_LIMIT
   non_priority_limit: 4    # NON_PRIORITY_REQUEST_LIMIT
   retry_after_s: 5         # RETRY_AFTER
+  max_total_audio_s: 32400        # MAX_TOTAL_AUDIO: the decoded audio of all requests in the request list (9 h)
+  priority_audio_reserve_s: 3600  # PRIORITY_AUDIO_RESERVE: the part of MAX_TOTAL_AUDIO for priority requests only (1 h)
 
 scheduler:
   priority_grace_s: 60     # PRIORITY_GRACE
