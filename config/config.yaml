@@ -85,15 +85,15 @@ requests:
   limit: 8                 # REQUEST_LIMIT
   non_priority_limit: 4    # NON_PRIORITY_REQUEST_LIMIT
   retry_after_s: 5         # RETRY_AFTER
-  max_total_audio_s: 32400        # MAX_TOTAL_AUDIO: the decoded audio of all requests in the request list (9 h)
-  priority_audio_reserve_s: 3600  # PRIORITY_AUDIO_RESERVE: the part of MAX_TOTAL_AUDIO for priority requests only (1 h)
+  max_memory_mb: 4096              # MAX_REQUEST_MEMORY: the uploads and the decoded audio of all requests in the request list
+  priority_memory_reserve_mb: 100  # PRIORITY_MEMORY_RESERVE: the part of MAX_REQUEST_MEMORY for priority requests only
 
 scheduler:
   priority_grace_s: 60     # PRIORITY_GRACE
 
 decode:
   concurrency: 1           # DECODE_CONCURRENCY
-  max_upload_mb: 30        # MAX_UPLOAD
+  max_upload_mb: 300       # MAX_UPLOAD
 
 split:
   overlap_s: 4             # OVERLAP

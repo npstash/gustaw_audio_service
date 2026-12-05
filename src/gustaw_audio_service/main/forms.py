@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from aiohttp import BodyPartReader, web
 
+from gustaw_audio_service.config import BYTES_PER_MB
 from gustaw_audio_service.main.errors import InvalidValueError, UploadTooLargeError
 from gustaw_audio_service.main.responses import ResponseFormat, SpeakersMode
 from gustaw_audio_service.main.transcription import TranscriptionForm
@@ -20,8 +21,6 @@ TEXT_FIELDS: frozenset[str] = frozenset({"model", "language", "prompt", "respons
 MAX_FIELD_BYTES: int = 64 * 1024
 # The size of the body above the upload limit for the text fields, the unknown fields and the part headers.
 FORM_OVERHEAD_BYTES: int = 1024 * 1024
-# The bytes of one MB of MAX_UPLOAD.
-BYTES_PER_MB: int = 1024 * 1024
 # The size of one read of a part.
 READ_CHUNK_BYTES: int = 64 * 1024
 MULTIPART_TYPE: str = "multipart/form-data"

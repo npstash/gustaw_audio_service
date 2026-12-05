@@ -107,7 +107,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 
 - Network: the host network. The service listens on `127.0.0.1:38445`.
 - Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
-- Memory: a limit of 18 GiB, with no swap. `requests.max_total_audio_s` limits the decoded audio in the request list ([DESIGN.md](sdd/DESIGN.md), section 9.2).
+- Memory: a limit of 20 GiB, with no swap. `requests.max_memory_mb` limits the uploads and the decoded audio in the request list. `requests.priority_memory_reserve_mb` of it is only for priority requests ([DESIGN.md](sdd/DESIGN.md), sections 6.1.3 and 9.2).
 - The rootfs is read-only. The container has `no-new-privileges`.
 - The service needs no secret and no vault.
 

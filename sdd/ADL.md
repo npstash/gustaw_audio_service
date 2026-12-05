@@ -154,3 +154,7 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261205-02 Nestor 9d046d8dd79f The decoder stops at the free audio time of the request, and the request gets 413 audio_too_long
 - 20261205-03 Nestor f11485765221 The base image floats: the Dockerfile names it by tag, update.sh pulls the tag and builds from its digest, and each build upgrades the apt packages from the live archive; this replaces the apt snapshot
 - 20261205-04 Nestor f11485765221 update.sh keeps the image of the last build as gustaw_audio_service:previous for a rollback; --purge does not remove it
+- 20261205-05 Nestor de327d38fd36 The memory of all requests in the request list is at most MAX_REQUEST_MEMORY: the upload until the end of the decode, then the decoded audio; the service has no limit of the audio time
+- 20261205-06 Nestor de327d38fd36 A request that is not a priority request can use MAX_REQUEST_MEMORY less PRIORITY_MEMORY_RESERVE
+- 20261205-07 Opus-5.5 de327d38fd36 An upload over the free memory of its class, or decoded audio over the free memory less the upload, gives 413 request_memory_exceeded; this replaces audio_too_long
+- 20261205-08 Nestor de327d38fd36 The container has a memory limit of 20 GiB and no swap

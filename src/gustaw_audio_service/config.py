@@ -32,6 +32,8 @@ RESERVED_IDS: frozenset[str] = frozenset({"auto", "default"})
 FIXED_LABELS: frozenset[str] = frozenset({"priority", "background", "language_detection"})
 # The key in "models" of the voice activity detector.
 VAD_MODEL: str = "silero-vad"
+# The bytes of one MB of the configuration file.
+BYTES_PER_MB: int = 1024 * 1024
 # Each engine can run only on these backends.
 ENGINE_BACKENDS: Mapping[str, frozenset[str]] = {
     "whisper": frozenset({"GPU"}),
@@ -116,8 +118,19 @@ class RequestsConfig:
     limit: int
     non_priority_limit: int
     retry_after_s: int
-    max_total_audio_s: float
-    priority_audio_reserve_s: float
+    # MAX_REQUEST_MEMORY and PRIORITY_MEMORY_RESERVE, in MB of BYTES_PER_MB bytes.
+    max_memory_mb: float
+    priority_memory_reserve_mb: float
+
+    @property
+    def max_memory_bytes(self) -> int:
+        """Return MAX_REQUEST_MEMORY in bytes."""
+        return int(self.max_memory_mb * BYTES_PER_MB)
+
+    @property
+    def priority_reserve_bytes(self) -> int:
+        """Return PRIORITY_MEMORY_RESERVE in bytes."""
+        return int(self.priority_memory_reserve_mb * BYTES_PER_MB)
 
 
 @dataclass(frozen=True)
@@ -365,14 +378,14 @@ def parse_config(data: object) -> Config:
         limit=requests_section.integer("limit"),
         non_priority_limit=requests_section.integer("non_priority_limit"),
         retry_after_s=requests_section.integer("retry_after_s"),
-        max_total_audio_s=requests_section.number("max_total_audio_s"),
-        priority_audio_reserve_s=requests_section.number("priority_audio_reserve_s", allow_zero=True),
+        max_memory_mb=requests_section.number("max_memory_mb"),
+        priority_memory_reserve_mb=requests_section.number("priority_memory_reserve_mb", allow_zero=True),
     )
     requests_section.close()
     if requests.non_priority_limit > requests.limit:
         raise ConfigError("requests.non_priority_limit: must not be more than requests.limit")
-    if requests.priority_audio_reserve_s >= requests.max_total_audio_s:
-        raise ConfigError("requests.priority_audio_reserve_s: must be less than requests.max_total_audio_s")
+    if requests.priority_reserve_bytes >= requests.max_memory_bytes:
+        raise ConfigError("requests.priority_memory_reserve_mb: must be less than requests.max_memory_mb")
 
     scheduler_section = root.section("scheduler")
     scheduler = SchedulerConfig(priority_grace_s=scheduler_section.number("priority_grace_s", allow_zero=True))

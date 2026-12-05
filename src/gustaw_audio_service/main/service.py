@@ -17,13 +17,13 @@ from gustaw_audio_service.main.chunks import Chunk
 from gustaw_audio_service.main.clock import Clock, LoopClock
 from gustaw_audio_service.main.decoder import AudioLimitError, DecodeError, Decoder
 from gustaw_audio_service.main.errors import (
-    AudioTooLongError,
     DecodeFailedError,
     RequestCancelledError,
     RequestChunkFailedError,
+    RequestMemoryError,
 )
 from gustaw_audio_service.main.merger import Merger, MergeWarning, Transcript
-from gustaw_audio_service.main.requests import Phase, Request, RequestList
+from gustaw_audio_service.main.requests import SAMPLE_BYTES, Phase, Request, RequestList
 from gustaw_audio_service.main.scheduler import ChunkScheduler
 from gustaw_audio_service.main.selection import BACKEND_ORDER, Catalog, Selection, parse_preferences, select
 from gustaw_audio_service.main.splitter import Splitter
@@ -34,7 +34,7 @@ from gustaw_audio_service.main.transcription import (
     TranscriptionService,
 )
 from gustaw_audio_service.main.worker_pool import WorkerPool
-from gustaw_audio_service.shared import SAMPLE_RATE, Audio, ChunkFailedError, ChunkResult, FailureReason
+from gustaw_audio_service.shared import Audio, ChunkFailedError, ChunkResult, FailureReason
 
 # The code of the warning for a prompt that the worker of the request does not support.
 PROMPT_IGNORED: str = "prompt_ignored"
@@ -146,8 +146,8 @@ class ScheduledTranscriptionService(TranscriptionService):
                 config.requests.limit,
                 config.requests.non_priority_limit,
                 config.requests.retry_after_s,
-                config.requests.max_total_audio_s,
-                config.requests.priority_audio_reserve_s,
+                config.requests.max_memory_bytes,
+                config.requests.priority_reserve_bytes,
             ),
             grace_s=config.scheduler.priority_grace_s,
             decoder=decoder,
@@ -184,31 +184,34 @@ class ScheduledTranscriptionService(TranscriptionService):
         self._catalog.check_model(form.model)
         labels = parse_preferences(form.preferences, self._catalog.labels)
         selection = select(self._catalog, form.model, labels, form.language, form.prompt)
-        request = self._requests.add(selection, form.language, form.prompt)
+        request = self._requests.add(selection, form.language, form.prompt, len(upload))
         self._prepare_tasks[request] = self._task(asyncio.create_task(self._prepare(request, upload)))
         return _Handle(self, request)
 
     async def _prepare(self, request: Request, upload: bytes) -> None:
         """Decode and split the audio of the request. The request is then ready for the scheduler."""
         try:
-            max_samples = self._requests.free_samples(request)
+            # During the decode, the request holds its upload and the decoded audio.
+            free = self._requests.free_bytes(request)
+            max_samples = None if free is None else max(0, free - request.upload_bytes) // SAMPLE_BYTES
             try:
                 audio = await self._decoder.decode(upload, max_samples)
             except DecodeError as error:
                 self._fail(request, DecodeFailedError(error.detail))
                 return
             except AudioLimitError as error:
-                self._fail(request, AudioTooLongError(error.max_samples / SAMPLE_RATE))
+                self._fail(request, RequestMemoryError(error.max_samples * SAMPLE_BYTES))
                 return
             except Exception as error:
                 self._fail(request, error)
                 return
             del upload
+            request.upload_bytes = 0
             # Another request can have decoded its audio during this decode: check the limit again.
-            free = self._requests.free_samples(request)
-            if free is not None and audio.sample_count > free:
+            free = self._requests.free_bytes(request)
+            if free is not None and audio.sample_count * SAMPLE_BYTES > free:
                 audio.close()
-                self._fail(request, AudioTooLongError(free / SAMPLE_RATE))
+                self._fail(request, RequestMemoryError(free))
                 return
             request.audio = audio
             if not request.active:

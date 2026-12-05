@@ -115,7 +115,7 @@ def test_max_samples_limits_the_wav_fast_path_and_ffmpeg(tmp_path: Path) -> None
         assert decoded.sample_count == fake_ffmpeg.OUTPUT_SAMPLES
     with pytest.raises(AudioLimitError):
         asyncio.run(main(b"ID3 an mp3", 1000))
-    # No free audio time: the decoder does not start.
+    # No free memory for samples: the decoder does not start.
     with pytest.raises(AudioLimitError):
         asyncio.run(main(b"ID3 an mp3", 0))
     assert len(fake_ffmpeg.events(log)) == 4

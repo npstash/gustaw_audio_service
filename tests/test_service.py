@@ -16,16 +16,16 @@ import fake_pipeline
 from fake_pipeline import FakeClock, FakeDecoder, FakeSplitter, chunk_tag, upload
 from fake_worker_pool import FakeCall, FakeWorkerPool
 from gustaw_audio_service.main.errors import (
-    AudioTooLongError,
     DecodeFailedError,
     InvalidValueError,
     ModelNotFoundError,
     RequestCancelledError,
     RequestChunkFailedError,
+    RequestMemoryError,
     RequestListFullError,
 )
 from gustaw_audio_service.main.merger import OverlapMerger
-from gustaw_audio_service.main.requests import RequestList
+from gustaw_audio_service.main.requests import SAMPLE_BYTES, RequestList
 from gustaw_audio_service.main.service import PROMPT_IGNORED, ScheduledTranscriptionService
 from gustaw_audio_service.main.transcription import RequestHandle, RequestState, TranscriptionForm
 from gustaw_audio_service.shared import Capabilities, ChunkFailedError, FailureReason
@@ -57,8 +57,8 @@ class Harness:
         limit: int = 8,
         non_priority_limit: int = 4,
         languages: Mapping[str, frozenset[str] | None] | None = None,
-        max_total_audio_s: float | None = None,
-        priority_audio_reserve_s: float = 0.0,
+        max_memory_bytes: int | None = None,
+        priority_reserve_bytes: int = 0,
     ) -> None:
         self.folder = folder
         self.pool = FakeWorkerPool(capabilities or WORKER_CAPABILITIES, languages={**WORKER_LANGUAGES, **(languages or {})})
@@ -69,7 +69,7 @@ class Harness:
             configurations=CONFIGURATIONS,
             models=MODELS,
             default_config=DEFAULT_CONFIG,
-            requests=RequestList(limit, non_priority_limit, 5, max_total_audio_s, priority_audio_reserve_s),
+            requests=RequestList(limit, non_priority_limit, 5, max_memory_bytes, priority_reserve_bytes),
             grace_s=GRACE_S,
             decoder=self.decoder,
             splitter=self.splitter,
@@ -674,50 +674,76 @@ def test_a_prompt_without_the_capability_gives_a_warning(tmp_path: Path) -> None
     asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
 
 
-# One chunk of the fake decoder is CHUNK_SAMPLES samples: 0.01 s at 16 kHz.
-CHUNK_S: float = fake_pipeline.CHUNK_SAMPLES / 16000
+# The decoded audio of one chunk of the fake decoder: CHUNK_SAMPLES float32 samples.
+CHUNK_BYTES: int = fake_pipeline.CHUNK_SAMPLES * SAMPLE_BYTES
+# The size of upload(tag, chunks) with a tag and a number of chunks of one digit.
+UPLOAD_BYTES: int = len(upload(1, 1))
+# The memory above the chunks of a limit: a request of one chunk then fits with its upload.
+SLACK_BYTES: int = 8
 
 
-def _audio_harness(tmp_path: Path, total_chunks: int, reserve_chunks: int) -> Harness:
-    return Harness(
-        tmp_path / "audio",
-        max_total_audio_s=total_chunks * CHUNK_S,
-        priority_audio_reserve_s=reserve_chunks * CHUNK_S,
-    )
+def _memory_harness(tmp_path: Path, total_bytes: int, reserve_bytes: int) -> Harness:
+    return Harness(tmp_path / "audio", max_memory_bytes=total_bytes, priority_reserve_bytes=reserve_bytes)
 
 
-def test_the_decoded_audio_of_the_request_list_has_a_limit_with_a_reserve_for_priority(tmp_path: Path) -> None:
+def _max_samples(free_bytes: int) -> int:
+    """Return the maximum of a decode with free_bytes of free memory: the upload uses a part of it."""
+    return (free_bytes - UPLOAD_BYTES) // SAMPLE_BYTES
+
+
+def test_the_memory_of_the_request_list_has_a_limit_with_a_reserve_for_priority(tmp_path: Path) -> None:
     async def main() -> None:
-        harness = _audio_harness(tmp_path, total_chunks=5, reserve_chunks=2)
-        samples = fake_pipeline.CHUNK_SAMPLES
+        harness = _memory_harness(tmp_path, 5 * CHUNK_BYTES + SLACK_BYTES, 2 * CHUNK_BYTES)
         first = await harness.submit(1, 2, LARGE)
         # A request that is not a priority request can use the limit less the reserve.
-        assert harness.decoder.max_samples[1] == 3 * samples
-        too_long = await harness.submit(2, 2, LARGE)
-        assert harness.decoder.max_samples[2] == 1 * samples
-        with pytest.raises(AudioTooLongError) as caught:
-            await too_long.result()
-        assert (caught.value.status, caught.value.error_type, caught.value.code) == (413, "invalid_request_error", "audio_too_long")
+        assert harness.decoder.max_samples[1] == _max_samples(3 * CHUNK_BYTES + SLACK_BYTES)
+        too_large = await harness.submit(2, 2, LARGE)
+        assert harness.decoder.max_samples[2] == _max_samples(CHUNK_BYTES + SLACK_BYTES)
+        with pytest.raises(RequestMemoryError) as caught:
+            await too_large.result()
+        assert (caught.value.status, caught.value.error_type, caught.value.code) == (
+            413,
+            "invalid_request_error",
+            "request_memory_exceeded",
+        )
         assert caught.value.param == "file"
-        assert too_long.status is RequestState.FAILED
+        assert too_large.status is RequestState.FAILED
         fits = await harness.submit(3, 1, LARGE)
         assert fits.status is RequestState.QUEUED
         # A priority request can also use the reserve.
-        priority_too_long = await harness.submit(4, 3, "auto", "priority")
-        assert harness.decoder.max_samples[4] == 2 * samples
-        with pytest.raises(AudioTooLongError):
-            await priority_too_long.result()
+        priority_too_large = await harness.submit(4, 3, "auto", "priority")
+        assert harness.decoder.max_samples[4] == _max_samples(2 * CHUNK_BYTES + SLACK_BYTES)
+        with pytest.raises(RequestMemoryError):
+            await priority_too_large.result()
         await harness.submit(5, 2, "auto", "priority")
         assert len(harness.service.requests) == 3
-        # The list holds 5 chunks of audio: no request fits.
+        # The list holds 5 chunks of decoded audio: only the upload of a request fits.
         full = await harness.submit(6, 1, "auto", "priority")
-        assert harness.decoder.max_samples[6] == 0
-        with pytest.raises(AudioTooLongError):
+        assert harness.decoder.max_samples[6] == _max_samples(SLACK_BYTES)
+        with pytest.raises(RequestMemoryError):
             await full.result()
-        # A request that leaves the list frees its audio time.
+        # A request that leaves the list frees its memory.
         first.cancel()
         await harness.submit(7, 1, "auto", "priority")
-        assert harness.decoder.max_samples[7] == 2 * samples
+        assert harness.decoder.max_samples[7] == _max_samples(2 * CHUNK_BYTES + SLACK_BYTES)
+        harness.service.close()
+        await settle()
+        assert harness.files() == [], "a temporary audio file stays"
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
+def test_an_upload_over_the_free_memory_of_its_class_is_not_accepted(tmp_path: Path) -> None:
+    async def main() -> None:
+        harness = _memory_harness(tmp_path, 2 * CHUNK_BYTES, CHUNK_BYTES)
+        large_upload = b"x" * (CHUNK_BYTES + 1)
+        with pytest.raises(RequestMemoryError) as caught:
+            await harness.service.submit(large_upload, TranscriptionForm(LARGE))
+        assert caught.value.free_bytes == CHUNK_BYTES
+        assert len(harness.service.requests) == 0
+        # A priority request can use the reserve for its upload.
+        await harness.service.submit(large_upload, TranscriptionForm("auto", "priority"))
+        assert len(harness.service.requests) == 1
         harness.service.close()
         await settle()
         assert harness.files() == [], "a temporary audio file stays"
@@ -727,18 +753,20 @@ def test_the_decoded_audio_of_the_request_list_has_a_limit_with_a_reserve_for_pr
 
 def test_a_decode_that_ends_after_another_decode_checks_the_limit_again(tmp_path: Path) -> None:
     async def main() -> None:
-        harness = _audio_harness(tmp_path, total_chunks=3, reserve_chunks=0)
+        harness = _memory_harness(tmp_path, 3 * CHUNK_BYTES + SLACK_BYTES, 0)
         harness.decoder.gates.close(1)
         harness.decoder.gates.close(2)
         first = await harness.submit(1, 2, LARGE)
         second = await harness.submit(2, 2, LARGE)
-        # Both decodes start before an end: each one can have all the audio time.
-        assert harness.decoder.max_samples == {1: 3 * fake_pipeline.CHUNK_SAMPLES, 2: 3 * fake_pipeline.CHUNK_SAMPLES}
+        # Both decodes start before an end. The first one can have all the memory. The second one can
+        # have all the memory less the upload of the first one: the first decode still holds it.
+        total = 3 * CHUNK_BYTES + SLACK_BYTES
+        assert harness.decoder.max_samples == {1: _max_samples(total), 2: _max_samples(total - UPLOAD_BYTES)}
         harness.decoder.gates.open(1)
         await settle()
         harness.decoder.gates.open(2)
         await settle()
-        with pytest.raises(AudioTooLongError):
+        with pytest.raises(RequestMemoryError):
             await second.result()
         assert first.status is not RequestState.FAILED
         assert len(harness.service.requests) == 1

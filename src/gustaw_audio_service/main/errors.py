@@ -45,16 +45,16 @@ class UploadTooLargeError(ServiceError):
         self.limit_bytes = limit_bytes
 
 
-class AudioTooLongError(ServiceError):
-    """The decoded audio does not fit into the free audio time of the request list: 413 audio_too_long."""
+class RequestMemoryError(ServiceError):
+    """The upload or the decoded audio does not fit into the free memory of the request list: 413 request_memory_exceeded."""
 
     status = 413
     error_type = INVALID_REQUEST
-    code = "audio_too_long"
+    code = "request_memory_exceeded"
 
-    def __init__(self, free_s: float) -> None:
-        super().__init__(f"the audio is longer than the free audio time of the request list ({free_s:.0f} s)", "file")
-        self.free_s = free_s
+    def __init__(self, free_bytes: int) -> None:
+        super().__init__(f"the request needs more than the free memory of the request list ({free_bytes} bytes)", "file")
+        self.free_bytes = free_bytes
 
 
 class JobNotFoundError(ServiceError):

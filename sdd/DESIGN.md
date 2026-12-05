@@ -166,7 +166,7 @@ The body is `multipart/form-data`. Other content types give `400` `invalid_value
 - An empty `language`, `prompt`, `response_format` or `speakers` counts as not given.
 - The service changes `language` to lowercase. The selection keeps only the workers that know the language (section 6.1.2). A Whisper worker knows the language tokens of its model folder.
 - A text field is at most MAX_FIELD (64 KiB). A longer field gives `400` `invalid_value`.
-- The body is at most MAX_UPLOAD (30 MB) and FORM_OVERHEAD (1 MiB). One MB of MAX_UPLOAD is 1 048 576 bytes.
+- The body is at most MAX_UPLOAD (300 MB) and FORM_OVERHEAD (1 MiB). One MB of MAX_UPLOAD is 1 048 576 bytes.
 - The service accepts each value of `speakers`, but the result has no speaker fields before step 9 ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)).
 
 A function that the worker of the request does not support is not an error. The result says that it was not possible. A `prompt` for a worker with no `prompt` capability has no effect. The result then gets a warning with the code `prompt_ignored`.
@@ -195,8 +195,8 @@ The result has no word list. The service uses word times only inside. Each time 
 | `400` | `invalid_request_error` | `decode_failed` | Audio that the decoder cannot read. |
 | `404` | `invalid_request_error` | `model_not_found` | A `model` that is not `auto`, not `default` and not an allowed configuration, or a configuration with no candidate. |
 | `404` | `invalid_request_error` | `job_not_found` | A job ID that is not in the job store. |
-| `413` | `invalid_request_error` | `upload_too_large` | An upload over MAX_UPLOAD (30 MB). |
-| `413` | `invalid_request_error` | `audio_too_long` | Decoded audio that does not fit into the free audio time of the request list (section 6.1.3). |
+| `413` | `invalid_request_error` | `upload_too_large` | An upload over MAX_UPLOAD (300 MB). |
+| `413` | `invalid_request_error` | `request_memory_exceeded` | An upload or decoded audio that does not fit into the free memory of the request (section 6.1.3). |
 | `429` | `rate_limit_error` | `request_list_full` | The request list is full. The answer has the header `Retry-After`. |
 | `500` | `server_error` | `chunk_failed` | A chunk failed two times (see "Failures"). |
 | `500` | `server_error` | `internal_error` | Each other error of a request, e.g. a stopped worker pool. The service logs the error. |
@@ -331,13 +331,15 @@ A prompt that the selected worker cannot use gives the result warning `prompt_ig
 
 **Request list.** The service accepts REQUEST_LIMIT (8) requests at a time, synchronous calls and jobs together. At most NON_PRIORITY_REQUEST_LIMIT (4) of them are not priority requests. A request over a limit gets `429` with `Retry-After` RETRY_AFTER (5 s).
 
-**Audio time.** The decoded audio of all requests in the request list is at most MAX_TOTAL_AUDIO (9 h). The decoded audio is in a tmpfs, thus this limit also limits the memory (section 9.2).
+**Memory.** The memory of all requests in the request list is at most MAX_REQUEST_MEMORY (4096 MB). The service has no limit of the audio time.
 
-- A request that is not a priority request can use MAX_TOTAL_AUDIO less PRIORITY_AUDIO_RESERVE (1 h). Only priority requests can use the reserve.
-- The free audio time of a request is its limit less the decoded audio of the other requests in the list.
-- The decoder stops at the free audio time. The request then gets `413` `audio_too_long`.
+- The memory of a request is its upload until the end of its decode, then its decoded audio: float32 at 16 kHz, about 220 MB for each hour. The decoded audio is in a tmpfs (section 9.2).
+- A request that is not a priority request can use MAX_REQUEST_MEMORY less PRIORITY_MEMORY_RESERVE (100 MB). Only priority requests can use the reserve.
+- The free memory of a request is its limit less the memory of the other requests in the list.
+- An upload over the free memory of its class gets `413` `request_memory_exceeded`. The request does not enter the list.
+- The decoder stops when the upload and the decoded audio fill the free memory. The request then gets `413` `request_memory_exceeded`.
 - Two decodes can run at a time, e.g. a WAV upload beside ffmpeg. Thus the service checks the limit again after each decode.
-- A request frees its audio time when it leaves the request list.
+- A request frees its memory when it leaves the request list.
 
 **Slots.** The scheduler has two slots: the GPU and the NPU. Each slot runs one chunk. A chunk that runs is never stopped. A request runs all its chunks on the slot of its worker, one chunk at a time. Thus its chunk results arrive in the order of the audio.
 
@@ -368,7 +370,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 - The decoded audio goes to a temporary file: raw float32 little-endian PCM, 16 kHz, mono. The service deletes the file when the request ends.
 - A WAV upload with 16 kHz mono 16-bit PCM skips ffmpeg. The main process changes its samples to the same file format.
 - If ffmpeg cannot read the upload, the request gets `400` with the code `decode_failed`. An upload with no audio samples gets the same answer.
-- The decode gets the free audio time of the request (section 6.1.3). ffmpeg gets a time limit a little longer than this time. The WAV fast path compares the number of samples before it writes the file.
+- The decode gets a maximum number of samples: the free memory of the request less its upload (section 6.1.3). ffmpeg gets a time limit a little longer than this number of samples. The WAV fast path compares the number of samples before it writes the file.
 - A request enters the request list at once. Its chunks are ready for the scheduler after the decode.
 
 **Split.** The maximum chunk length is `max_chunk_s` of the model of the worker.
@@ -651,7 +653,7 @@ The splitter finds the silences with a hysteresis of the defaults of `get_speech
 
 **Use by the request owner.** The transcription (section 6.2.6) does these steps for each request:
 
-1. `decode` the upload with the free audio time of the request. `DecodeError` gives `400` `decode_failed`. `AudioLimitError` gives `413` `audio_too_long`.
+1. `decode` the upload with the maximum number of samples of the request. `DecodeError` gives `400` `decode_failed`. `AudioLimitError` gives `413` `request_memory_exceeded`.
 2. `split` the audio with `max_chunk_s` of the model of the worker.
 3. For each chunk in the order of the audio, `read` its audio and give it to `run` of the worker pool (section 6.2.3).
 4. `merge` the chunk results in the order of the chunks.
@@ -813,6 +815,7 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 | `workers.runtime_layer_caching` | RUNTIME_LAYER_CACHING: the OpenVINO model cache of each worker that does not set its own value (section 9.1) |
 | `selection.default_config` | DEFAULT_CONFIG |
 | `requests.limit`, `requests.non_priority_limit`, `requests.retry_after_s` | REQUEST_LIMIT, NON_PRIORITY_REQUEST_LIMIT, RETRY_AFTER |
+| `requests.max_memory_mb`, `requests.priority_memory_reserve_mb` | MAX_REQUEST_MEMORY, PRIORITY_MEMORY_RESERVE. PRIORITY_MEMORY_RESERVE must be less than MAX_REQUEST_MEMORY. |
 | `scheduler.priority_grace_s` | PRIORITY_GRACE |
 | `decode.concurrency`, `decode.max_upload_mb` | DECODE_CONCURRENCY, MAX_UPLOAD |
 | `split.overlap_s`, `split.min_silence_s`, `split.vad_device` | OVERLAP, MIN_SILENCE, VAD_DEVICE |
@@ -839,7 +842,7 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 - The image holds the user-space NPU driver from a pinned release of `intel/linux-npu-driver`. The build checks the SHA-256 of the archive.
 - The code is in `/opt/gustaw_audio_service` of the image. The Python packages are in a venv in `/opt/venv`, with the pins of `requirements.txt`.
 - Devices: `/dev/dri` (GPU) and `/dev/accel/accel0` (NPU).
-- The container has a memory limit of 18 GiB and no swap (section 9.2). The kernel does not move the memory of the service to swap.
+- The container has a memory limit of 20 GiB and no swap (section 9.2). The kernel does not move the memory of the service to swap.
 - The process runs as `HOST_UID:HOST_GID` of `.env`. `prepare.sh` writes these values: the service user of the host, if the host sets one, else the user that runs `prepare.sh`. The process also gets the group `render` of the host (`RENDER_GID`). It never runs as root.
 - The rootfs is read-only. The container has `no-new-privileges`. Python writes no bytecode.
 - `HOME` is a `tmpfs` at `/home/gustaw_audio_service`. `/tmp` is a `tmpfs`. The temporary audio files are in a `tmpfs` at `/tmp/audio`.
@@ -913,17 +916,17 @@ Measured on the target host (section 2) with the default set, one process for ea
 
 The first compile for the NPU after a model or driver change needs about 6 GB more for about 35 s.
 
-The container has a memory limit of 18 GiB and no swap. Without swap, the kernel cannot reclaim the anonymous and the shared memory. At the limit, the kernel stops a process of the container.
+The container has a memory limit of 20 GiB and no swap. Without swap, the kernel cannot reclaim the anonymous and the shared memory. At the limit, the kernel stops a process of the container.
 
 The limit comes from these parts:
 
 | Part | Memory |
 | --- | --- |
 | Anonymous and shared memory after a load of all models, with no request (measured maximum) | 14.4 GiB |
-| Decoded audio of MAX_TOTAL_AUDIO (9 h of float32 at 16 kHz) | 1.9 GiB |
-| The uploads of REQUEST_LIMIT requests before their decode | 0.2 GiB |
+| The uploads and the decoded audio of the request list: MAX_REQUEST_MEMORY | 4.0 GiB |
+| The temporary input file of DECODE_CONCURRENCY decodes, each up to MAX_UPLOAD | 0.3 GiB |
 | Margin | 1.0 GiB |
-| Total, under the limit | 17.6 GiB |
+| Total, under the limit | 19.7 GiB |
 
 - The shared memory holds the tmpfs folders and the GPU buffers.
 - A start with cold caches needs 14.6 GiB, before the service accepts a request.
@@ -950,7 +953,8 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 - Not verified: the `tmpfs` at `HOME/.cache` with the bind mount of the cache folder below it ([#14](https://github.com/npstash/gustaw_audio_service/issues/14)).
 - A load has no time limit. A worker that does not end its load stops the start of the service ([#7](https://github.com/npstash/gustaw_audio_service/issues/7)).
 - Not verified: the key `lang_to_id` in `generation_config.json` of the OpenVINO Whisper models of the configuration. Without it, the service uses the fixed list of Whisper large-v3 ([#15](https://github.com/npstash/gustaw_audio_service/issues/15)).
-- The api holds each upload in memory until the decode, up to MAX_UPLOAD (30 MB) for each request in the request list.
+- The api holds each upload in memory until the decode. MAX_REQUEST_MEMORY counts only the uploads of the request list. Not counted: the uploads that the api reads, before the request list accepts them, each up to MAX_UPLOAD.
+- Not measured: the memory of the container with MAX_REQUEST_MEMORY full.
 - A cancellation of the event loop during a split does not close the decoded audio of that request ([#6](https://github.com/npstash/gustaw_audio_service/issues/6)).
 - The patched OpenCL runtime of the GPU (section 9.1) gets no updates of the distribution ([#18](https://github.com/npstash/gustaw_audio_service/issues/18)).
 - The Level Zero runtime of the GPU in the image has no patch. The workers do not load it.
@@ -974,11 +978,11 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | REQUEST_LIMIT | 8 | requests | `requests.limit` | Maximum number of requests in the request list |
 | NON_PRIORITY_REQUEST_LIMIT | 4 | requests | `requests.non_priority_limit` | Maximum number of requests that are not priority requests |
 | RETRY_AFTER | 5 | s | `requests.retry_after_s` | Value of the header `Retry-After` |
-| MAX_TOTAL_AUDIO | 32400 | s | `requests.max_total_audio_s` | Maximum decoded audio of all requests in the request list (9 h) |
-| PRIORITY_AUDIO_RESERVE | 3600 | s | `requests.priority_audio_reserve_s` | Part of MAX_TOTAL_AUDIO that only priority requests can use (1 h) |
+| MAX_REQUEST_MEMORY | 4096 | MB | `requests.max_memory_mb` | Maximum memory of the uploads and the decoded audio of all requests in the request list |
+| PRIORITY_MEMORY_RESERVE | 100 | MB | `requests.priority_memory_reserve_mb` | Part of MAX_REQUEST_MEMORY that only priority requests can use |
 | PRIORITY_GRACE | 60 | s | `scheduler.priority_grace_s` | Time after a priority request in which the GPU takes no other class |
 | DECODE_CONCURRENCY | 1 | processes | `decode.concurrency` | Maximum number of ffmpeg processes |
-| MAX_UPLOAD | 30 | MB | `decode.max_upload_mb` | Maximum size of an upload |
+| MAX_UPLOAD | 300 | MB | `decode.max_upload_mb` | Maximum size of an upload |
 | MAX_FIELD | 64 | KiB | — | Maximum size of a text field of the form |
 | FORM_OVERHEAD | 1 | MiB | — | Size of the body above MAX_UPLOAD for the other fields of the form |
 | SHUTDOWN_TIMEOUT | 10 | s | — | Maximum wait for the handlers after SIGTERM |

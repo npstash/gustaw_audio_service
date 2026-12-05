@@ -2,7 +2,8 @@
 
 A request enters the list at once, before its decode. It leaves the list when it is done, when
 it fails and when it is cancelled. A request that decodes counts against the limits.
-The decoded audio of the requests in the list counts against MAX_TOTAL_AUDIO.
+The memory of the requests in the list counts against MAX_REQUEST_MEMORY: the upload until the
+end of the decode, then the decoded audio.
 """
 from __future__ import annotations
 
@@ -12,12 +13,15 @@ from collections import deque
 from collections.abc import Sequence
 
 from gustaw_audio_service.main.chunks import Chunk
-from gustaw_audio_service.main.decoder import DecodedAudio
-from gustaw_audio_service.main.errors import RequestListFullError
+from gustaw_audio_service.main.decoder import SAMPLE_DTYPE, DecodedAudio
+from gustaw_audio_service.main.errors import RequestListFullError, RequestMemoryError
 from gustaw_audio_service.main.merger import Transcript
 from gustaw_audio_service.main.selection import RequestClass, Selection
 from gustaw_audio_service.main.transcription import RequestState
-from gustaw_audio_service.shared import SAMPLE_RATE, ChunkResult
+from gustaw_audio_service.shared import ChunkResult
+
+# The bytes of one sample of the decoded audio.
+SAMPLE_BYTES: int = SAMPLE_DTYPE.itemsize
 
 
 class Phase(enum.Enum):
@@ -34,8 +38,12 @@ class Phase(enum.Enum):
 class Request:
     """The state of one accepted request. number gives the order of acceptance."""
 
-    def __init__(self, number: int, selection: Selection, language: str | None, prompt: str | None) -> None:
+    def __init__(
+        self, number: int, selection: Selection, language: str | None, prompt: str | None, upload_bytes: int = 0
+    ) -> None:
         self.number = number
+        # The size of the upload. The service sets it to 0 at the end of the decode.
+        self.upload_bytes = upload_bytes
         self.selection = selection
         self.language = language
         self.prompt = prompt
@@ -76,6 +84,13 @@ class Request:
         self.chunks_total = len(chunks)
         self.phase = Phase.READY
 
+    @property
+    def memory_bytes(self) -> int:
+        """Return the memory of the request: the upload and the decoded audio that is not closed."""
+        audio = self.audio
+        decoded = 0 if audio is None or audio.closed else audio.sample_count * SAMPLE_BYTES
+        return self.upload_bytes + decoded
+
     def close_audio(self) -> None:
         """Close the decoded audio, if the request has it."""
         if self.audio is not None:
@@ -85,8 +100,8 @@ class Request:
 class RequestList:
     """The accepted requests in the order of acceptance, with the limits of the request list.
 
-    max_total_audio_s is MAX_TOTAL_AUDIO, or None for no limit of the audio time.
-    priority_audio_reserve_s is PRIORITY_AUDIO_RESERVE: only priority requests can use it.
+    max_memory_bytes is MAX_REQUEST_MEMORY, or None for no limit of the memory.
+    priority_reserve_bytes is PRIORITY_MEMORY_RESERVE: only priority requests can use it.
     """
 
     def __init__(
@@ -94,18 +109,18 @@ class RequestList:
         limit: int,
         non_priority_limit: int,
         retry_after_s: int,
-        max_total_audio_s: float | None = None,
-        priority_audio_reserve_s: float = 0.0,
+        max_memory_bytes: int | None = None,
+        priority_reserve_bytes: int = 0,
     ) -> None:
         if limit < 1 or not 0 <= non_priority_limit <= limit:
             raise ValueError("the limits of the request list are not valid")
-        if max_total_audio_s is not None and not 0 <= priority_audio_reserve_s < max_total_audio_s:
-            raise ValueError("the audio limits of the request list are not valid")
+        if max_memory_bytes is not None and not 0 <= priority_reserve_bytes < max_memory_bytes:
+            raise ValueError("the memory limits of the request list are not valid")
         self._limit = limit
         self._non_priority_limit = non_priority_limit
         self._retry_after_s = retry_after_s
-        self._max_total_samples = None if max_total_audio_s is None else int(max_total_audio_s * SAMPLE_RATE)
-        self._reserve_samples = int(priority_audio_reserve_s * SAMPLE_RATE)
+        self._max_memory_bytes = max_memory_bytes
+        self._reserve_bytes = priority_reserve_bytes
         self._requests: list[Request] = []
         self._numbers = 0
 
@@ -117,36 +132,41 @@ class RequestList:
     def __len__(self) -> int:
         return len(self._requests)
 
-    def add(self, selection: Selection, language: str | None, prompt: str | None) -> Request:
-        """Accept a request. Raise RequestListFullError if a limit does not allow it."""
+    def add(self, selection: Selection, language: str | None, prompt: str | None, upload_bytes: int = 0) -> Request:
+        """Accept a request with an upload of upload_bytes.
+
+        Raise RequestListFullError if a count limit does not allow it. Raise RequestMemoryError if
+        the upload is larger than the free memory of its class.
+        """
         if len(self._requests) >= self._limit:
             raise RequestListFullError(self._retry_after_s)
         if selection.request_class is not RequestClass.PRIORITY:
             others = sum(1 for item in self._requests if item.request_class is not RequestClass.PRIORITY)
             if others >= self._non_priority_limit:
                 raise RequestListFullError(self._retry_after_s)
+        free = self._free_bytes(selection.request_class, None)
+        if free is not None and upload_bytes > free:
+            raise RequestMemoryError(free)
         self._numbers += 1
-        request = Request(self._numbers, selection, language, prompt)
+        request = Request(self._numbers, selection, language, prompt, upload_bytes)
         self._requests.append(request)
         return request
 
-    def free_samples(self, request: Request) -> int | None:
-        """Return the samples of decoded audio that the request can have, or None with no limit.
+    def free_bytes(self, request: Request) -> int | None:
+        """Return the memory that the request can have, or None with no limit.
 
-        The value is MAX_TOTAL_AUDIO, less PRIORITY_AUDIO_RESERVE for a request that is not a
-        priority request, less the decoded audio of the other requests in the list. It is not
-        less than zero.
+        The value is MAX_REQUEST_MEMORY, less PRIORITY_MEMORY_RESERVE for a request that is not a
+        priority request, less the memory of the other requests in the list. It is not less than zero.
         """
-        if self._max_total_samples is None:
+        return self._free_bytes(request.request_class, request)
+
+    def _free_bytes(self, request_class: RequestClass, request: Request | None) -> int | None:
+        if self._max_memory_bytes is None:
             return None
-        allowed = self._max_total_samples
-        if request.request_class is not RequestClass.PRIORITY:
-            allowed -= self._reserve_samples
-        used = sum(
-            item.audio.sample_count
-            for item in self._requests
-            if item is not request and item.audio is not None and not item.audio.closed
-        )
+        allowed = self._max_memory_bytes
+        if request_class is not RequestClass.PRIORITY:
+            allowed -= self._reserve_bytes
+        used = sum(item.memory_bytes for item in self._requests if item is not request)
         return max(0, allowed - used)
 
     def remove(self, request: Request) -> None:
