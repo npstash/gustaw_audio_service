@@ -78,7 +78,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 
 ## Image
 
-`update.sh` fills the build context `.local_assets/build/` with `git archive` of the current commit. It tags the image `gustaw_audio_service:<commit>` and `gustaw_audio_service:latest`. The code is in `/opt/gustaw_audio_service`. The base image is `ubuntu:26.04`, pinned with its digest. `APT_SNAPSHOT` pins the apt packages. The image holds:
+`update.sh` fills the build context `.local_assets/build/` with `git archive` of the current commit. It tags the image `gustaw_audio_service:<commit>` and `gustaw_audio_service:latest`. The code is in `/opt/gustaw_audio_service`. The base image is `ubuntu:26.04`, by tag: `update.sh` pulls the tag, builds from its digest and keeps the image of the last build as `gustaw_audio_service:previous`. Each build upgrades the apt packages. The image holds:
 
 - Python 3.14, ffmpeg and the Level Zero runtime of the GPU of the distribution, with the Level Zero loader `libze1`.
 - The OpenCL runtime `intel-opencl-icd` of a release of [npstash/compute-runtime-ulls-residency-fix](https://github.com/npstash/compute-runtime-ulls-residency-fix), with a SHA-256 check. Its patch prevents a GPU hang after i915 releases idle GPU buffers ([DESIGN.md](sdd/DESIGN.md), section 9.1). apt holds the package. The workers use OpenCL on the GPU, not Level Zero.

@@ -1,15 +1,15 @@
 # Image of the audio service.
 # The build context is .local_assets/build/ of the project: update.sh fills it with git archive of the commit.
-# The digest pins the base image, and APT_SNAPSHOT pins the apt packages to a snapshot of the Ubuntu archive.
-# The same commit thus gives the same packages on each host and at each time.
-# Fixes of OS packages: set APT_SNAPSHOT to a newer time in UTC. A new base image: set its digest in BASE_IMAGE.
-# Commit, then deploy. The label gustaw.base.image records BASE_IMAGE in the image.
-ARG BASE_IMAGE=ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+# The base image floats: ARG BASE_IMAGE names it by tag. update.sh pulls the tag and gives BASE_IMAGE with the
+# digest of the pulled image, so the label gustaw.base.image records the digest.
+# Each build upgrades the apt packages from the live Ubuntu archive. For fixes of OS packages, deploy again.
+ARG BASE_IMAGE=ubuntu:26.04
 FROM ${BASE_IMAGE}
 ARG BASE_IMAGE
 LABEL gustaw.base.image=${BASE_IMAGE}
-
-ARG APT_SNAPSHOT=20261128T000000Z
+# update.sh sets BUILD_TIME at each build: each later step runs again, and apt upgrades the packages.
+ARG BUILD_TIME=unknown
+LABEL gustaw.build.time=${BUILD_TIME}
 
 # The user-space NPU driver: a pinned release of github.com/intel/linux-npu-driver for Ubuntu 26.04.
 ARG NPU_DRIVER_VERSION=1.38.0
@@ -31,16 +31,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Python 3.14, ffmpeg and the Level Zero runtime of the GPU of the distribution. A later step installs OpenCL.
 # libze1 is the Level Zero loader of the distribution. libtbb12 is a dependency of the NPU compiler.
-# ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. Then the snapshot is an apt setting:
-# with the option --snapshot on one command only, apt installs from the live archive. A failed snapshot stops the build.
-# The snapshot server can fail to deliver an index file under load: apt retries each download.
+# The archive server can fail to deliver a file: apt retries each download.
 RUN printf 'Acquire::Retries "10";\nAcquire::http::Timeout "120";\nAcquire::https::Timeout "120";\n' > /etc/apt/apt.conf.d/80-retries \
-    && apt-get update -q \
-    && apt-get install -y -q --no-install-recommends ca-certificates \
-    && printf 'APT::Snapshot "%s";\n' "$APT_SNAPSHOT" > /etc/apt/apt.conf.d/90-snapshot \
     && apt-get update -q --error-on=any \
     && apt-get upgrade -y -q \
-    && apt-get install -y -q --no-install-recommends python3 python3-venv curl ffmpeg \
+    && apt-get install -y -q --no-install-recommends python3 python3-venv ca-certificates curl ffmpeg \
         libze-intel-gpu1 libze1 libtbb12 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -56,10 +51,10 @@ RUN mkdir /tmp/npu && cd /tmp/npu \
 # The OpenCL runtime of the GPU: the Ubuntu package with one patch, from a release of
 # github.com/npstash/compute-runtime-ulls-residency-fix. The patch prevents a GPU hang after i915 releases idle buffers.
 # The ARGs are here: a new release rebuilds only this step and the next steps.
-# The package needs libigc2 2.28.4 of the snapshot. A new APT_SNAPSHOT with another libigc2 stops the build here.
+# The package needs libigc2 2.28.4. A newer upstream version of libigc2 in the archive stops the build here.
 # Then use a release of the fork for that version, or the package of the distribution with a fix.
 # The workers use OpenCL on the GPU. libze-intel-gpu1 has no patch, and the workers do not load it.
-# apt installs the dependencies from the snapshot. The hold marks the package as pinned.
+# apt installs the dependencies from the archive. The hold marks the package as pinned.
 ARG OPENCL_ICD_RELEASE=26.05.37020.3-ulls-residency-fix-1
 ARG OPENCL_ICD_DEB=intel-opencl-icd_26.05.37020.3-1+ullsresidencyfix1_amd64.deb
 ARG OPENCL_ICD_SHA256=c6c6e0b70a4a324b2eccdf5ed64d7156db6fb4f5e98710546788a64a2b8d0b55

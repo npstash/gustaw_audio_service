@@ -826,14 +826,14 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 ### 9.1 Container
 
 - One Docker container `gustaw_audio_service` on the target host, with the host network. The service listens on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445).
-- The base image is `ubuntu:26.04`, pinned with its digest. A snapshot of the Ubuntu archive pins the apt packages. Python 3.14, ffmpeg and the Level Zero runtime of the GPU come from the distribution.
+- The base image is `ubuntu:26.04`, by tag. `update.sh` pulls the tag and builds from its digest; the label `gustaw.base.image` holds the tag with the digest. Each build upgrades the apt packages from the live Ubuntu archive. Python 3.14, ffmpeg and the Level Zero runtime of the GPU come from the distribution.
 - The OpenCL runtime of the GPU is `intel-opencl-icd` of the release `26.05.37020.3-ulls-residency-fix-1` of `npstash/compute-runtime-ulls-residency-fix`. The build checks its SHA-256 and holds the package.
   - It is the package of the distribution with one patch. The patch prevents a GPU hang after i915 releases idle GPU buffers.
   - i915 releases idle buffers during memory reclaim, only when the host has free swap. Reclaim also runs when the page cache fills the RAM.
   - Without the patch, the runtime lists its resident buffers at a ring start only after a new resource. The next request then hangs the GPU.
   - The patch lists all resident buffers at each ring start. A similar upstream report: [intel/compute-runtime#1058](https://github.com/intel/compute-runtime/issues/1058).
   - Tested on the target host: no hang after a forced release of the buffers and under real memory pressure. The texts and the speed did not change.
-  - The package needs `libigc2` 2.28.4. A new APT_SNAPSHOT with another `libigc2` stops the build.
+  - The package needs `libigc2` 2.28.4. A newer upstream version of `libigc2` in the Ubuntu archive stops the build.
   - The workers use OpenCL on the GPU. They do not load the Level Zero runtime of the GPU (`libze-intel-gpu1`).
 - The Level Zero loader is `libze1` of the distribution.
 - The image holds the user-space NPU driver from a pinned release of `intel/linux-npu-driver`. The build checks the SHA-256 of the archive.
@@ -888,7 +888,7 @@ The cache folder holds no data for a backup. The service downloads the models ag
 1. It checks the clone: a branch and no local changes.
 2. It pulls the branch with `git pull --ff-only`.
 3. It writes `git archive` of the current commit into `.local_assets/build/`. This is the build context.
-4. It builds the image with the tags `gustaw_audio_service:<commit>` and `gustaw_audio_service:latest`. With `--purge`, it then removes the images of earlier commits.
+4. It pulls the tag of the base image. It tags the current `gustaw_audio_service:latest` as `gustaw_audio_service:previous`. It builds the image from the digest of the base image, with the tags `gustaw_audio_service:<commit>` and `gustaw_audio_service:latest`. With `--purge`, it then removes the images of earlier commits, except `previous`.
 5. It runs `prepare.sh` with its options.
 6. It runs `docker compose up -d` in the deploy folder. `--no-up` skips this step.
 
