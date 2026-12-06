@@ -7,10 +7,9 @@ from __future__ import annotations
 import enum
 from collections.abc import Sequence
 
-from gustaw_audio_service.config import EngineConfig
 from gustaw_audio_service.main.errors import InternalServerError, ServiceError
 from gustaw_audio_service.main.merger import Transcript
-from gustaw_audio_service.main.selection import AUTO, DEFAULT, Catalog
+from gustaw_audio_service.main.selection import Catalog
 
 type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
 type JsonObject = dict[str, JsonValue]
@@ -84,55 +83,32 @@ def service_error(error: BaseException) -> ServiceError:
     return error if isinstance(error, ServiceError) else InternalServerError(error)
 
 
-def _fixed_parts(item: EngineConfig) -> JsonObject:
-    """Return the added fields of the fixed parts of a configuration: engine, model_name, backend."""
-    fields: JsonObject = {}
-    if item.engine is not None:
-        fields["engine"] = item.engine
-    if item.model is not None:
-        fields["model_name"] = item.model
-    if item.backend is not None:
-        fields["backend"] = item.backend
-    return fields
-
-
-def _candidates(catalog: Catalog, model_id: str) -> list[JsonValue]:
-    return [worker.configuration_id for worker in catalog.candidates(model_id)]
-
-
 def model_entries(catalog: Catalog, created: int) -> JsonObject:
-    """Return the OpenAI list form of the configurations, of auto and of default (DESIGN, section 6.1.1).
+    """Return the OpenAI list form of the configurations, then of the aliases (DESIGN, section 6.1.1).
 
-    A worker has its properties. A configuration with open parts has its fixed parts and its
-    candidates, and no entry with no candidate. created is the start time of the service in Unix seconds.
+    A worker configuration has the properties of its worker. An alias has the ID of its
+    configuration. created is the start time of the service in Unix seconds.
     """
-    workers = {worker.configuration_id: worker for worker in catalog.workers}
     data: list[JsonValue] = []
 
     def entry(model_id: str) -> JsonObject:
         return {"id": model_id, "object": "model", "created": created, "owned_by": OWNER}
 
     for item in catalog.configurations.values():
-        worker = workers.get(item.id)
-        if worker is not None:
-            traits: list[JsonValue] = list(worker.traits)
-            names: list[JsonValue] = list(worker.capabilities.names())
-            data.append(
-                {
-                    **entry(item.id),
-                    "engine": worker.engine,
-                    "model_name": worker.model,
-                    "backend": worker.backend,
-                    "traits": traits,
-                    "max_chunk_s": worker.max_chunk_s,
-                    "capabilities": names,
-                }
-            )
-        elif not item.is_worker:
-            candidates = _candidates(catalog, item.id)
-            if candidates:
-                data.append({**entry(item.id), **_fixed_parts(item), "candidates": candidates})
-    data.append({**entry(AUTO), "candidates": _candidates(catalog, AUTO)})
-    default = catalog.configurations[catalog.default_config]
-    data.append({**entry(DEFAULT), **_fixed_parts(default), "candidates": _candidates(catalog, DEFAULT)})
+        worker = item.primary
+        traits: list[JsonValue] = list(worker.traits)
+        names: list[JsonValue] = list(worker.capabilities.names())
+        data.append(
+            {
+                **entry(item.id),
+                "engine": worker.engine,
+                "model_name": worker.model,
+                "backend": worker.backend,
+                "traits": traits,
+                "max_chunk_s": worker.max_chunk_s,
+                "capabilities": names,
+            }
+        )
+    for alias, target in catalog.aliases.items():
+        data.append({**entry(alias), "alias_of": target})
     return {"object": "list", "data": data}

@@ -35,8 +35,11 @@ class FailingPool(FakeWorkerPool):
 def _config() -> Config:
     # Port 0: the system selects a free port. The fake worker pool has only the Whisper workers.
     base = load_config()
-    whisper = {key: item for key, item in base.configurations.items() if item.engine == "whisper"}
-    return dataclasses.replace(base, server=ServerConfig(host="127.0.0.1", port=0), configurations=whisper)
+    whisper = {key: item for key, item in base.worker_configurations.items() if item.engine == "whisper"}
+    aliases = {"whisper": TURBO, "default": TURBO}
+    return dataclasses.replace(
+        base, server=ServerConfig(host="127.0.0.1", port=0), configurations=whisper, aliases=aliases
+    )
 
 
 def _components(tmp_path: Path, pool: FakeWorkerPool, loads: list[str], fail_vad: bool = False) -> Components:
@@ -65,7 +68,7 @@ def test_serve_opens_after_the_load_and_stops_cleanly(tmp_path: Path) -> None:
         async with aiohttp.ClientSession() as session:
             async with session.get(f"{base}/v1/models") as response:
                 assert response.status == 200
-                assert [entry["id"] for entry in (await response.json())["data"]] == [TURBO, LARGE, "whisper", "auto", "default"]
+                assert [entry["id"] for entry in (await response.json())["data"]] == [TURBO, LARGE, "whisper", "default"]
             form = aiohttp.FormData()
             form.add_field("file", upload(1), filename="a.wav")
             form.add_field("model", TURBO)

@@ -715,7 +715,7 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 | --- | --- | --- |
 | `Catalog.build` | The configurations, the models, the aliases, the worker pool | `Catalog`: the worker configurations, the combined configurations and the aliases. Else `ValueError` for a worker configuration with no worker in the pool, a model of a configuration with no `max_chunk_s`, a combined configuration that does not have exactly one worker with the trait `no_hallucination`, or an alias of an unknown configuration. |
 | `Catalog.configuration` | The value of `model` | The configuration, else `InvalidValueError` (empty) or `ModelNotFoundError` |
-| `select` | `Catalog`, the value of `model`, the language or none, the prompt or none, `priority` | `Selection`, else `InvalidValueError` or `ModelNotFoundError` in the order of section 6.1.2 |
+| `select` | `Catalog`, the value of `model`, the language or none, `priority` | `Selection`, else `InvalidValueError` or `ModelNotFoundError` in the order of section 6.1.2 |
 
 A `Worker` has the configuration ID, the engine, the model, the backend, the traits and `max_chunk_s` of the model, and the capabilities and the languages of the worker pool. `Selection` has the fields `model_id` (the value of `model`), `configuration_id`, `primary` (a `Worker`), `guard` (a `Worker`, or none for a worker configuration), `request_class` (`priority` or `normal`) and `max_chunk_s`.
 
@@ -726,8 +726,8 @@ A `Worker` has the configuration ID, the engine, the model, the backend, the tra
 | Function | In | Out |
 | --- | --- | --- |
 | `next_request` | A backend | The request that gets the next chunk on the free slot, or none |
-| `start`, `end` | A backend, a request | — Notes the start and the end of a chunk on the slot |
-| `request_ended` | A request | — Releases the slot that it keeps, and starts the grace time for a priority request with a chunk that started and with no running chunk |
+| `start`, `end` | A request | — Notes the start and the end of a chunk on each slot of the request |
+| `request_ended` | A request | — Releases the slots that it keeps, and starts the grace time for a priority request with a chunk that started and with no running chunk |
 | `grace_remaining` | — | The seconds to the end of the grace time, or 0 |
 
 The transcription asks the scheduler after each change: a request is ready, a chunk ends, a request ends, the grace time ends. A chunk end changes all states first, then the transcription asks the scheduler. The grace time uses a `Clock` of `main/clock.py`. The service uses the clock of the event loop. The tests use a fake clock.
@@ -939,7 +939,7 @@ The limit comes from these parts:
 
 ## 10. Architecture decisions
 
-The decisions are in [ADL.md](ADL.md). This project has no ADR.
+The decisions are in [ADL.md](ADL.md). The ADRs are in [adr/](adr/).
 
 ## 11. Open issues
 

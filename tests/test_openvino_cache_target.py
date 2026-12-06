@@ -26,7 +26,7 @@ POLISH_SAMPLE: Path = Path(__file__).parent / "data" / "fleurs_pl_1.wav"
 # The worker configurations of the default configuration file with the OpenVINO model cache on.
 _CONFIG: Config = load_config()
 CACHED_WORKERS: list[str] = [
-    item.id for item in _CONFIG.configurations.values() if item.is_worker and _CONFIG.workers.caching(item)
+    item.id for item in _CONFIG.worker_configurations.values() if _CONFIG.workers.caching(item)
 ]
 
 
@@ -63,8 +63,7 @@ def _in_new_process(engine: str, model_folder: Path, backend: str, cache_dir: Pa
 def test_a_new_process_gives_the_same_text_from_the_openvino_model_cache(
     configuration_id: str, fresh_cache_dir: Path
 ) -> None:
-    configuration = _CONFIG.configurations[configuration_id]
-    assert configuration.engine is not None and configuration.model is not None and configuration.backend is not None
+    configuration = _CONFIG.worker_configurations[configuration_id]
     root = models_dir()
     model = _CONFIG.models[configuration.model]
     assert is_present(root, model), f"{model.name} is not in {root}: run ./run.sh download"

@@ -2,8 +2,8 @@
 
 The tests use the fake worker pool of fake_worker_pool.py, and the fake decoder, splitter and
 clock of fake_pipeline.py. The configurations are the default set of DESIGN of test_selection.py:
-four workers, and the configurations whisper and parakeet with open parts. A chunk ends only
-when the test ends it.
+four workers and the aliases. A request of a test is a normal request, unless the test asks for
+priority. A chunk ends only when the test ends it.
 """
 
 import asyncio
@@ -30,8 +30,8 @@ from gustaw_audio_service.main.service import PROMPT_IGNORED, ScheduledTranscrip
 from gustaw_audio_service.main.transcription import RequestHandle, RequestState, TranscriptionForm
 from gustaw_audio_service.shared import Capabilities, ChunkFailedError, FailureReason
 from test_selection import (
+    ALIASES,
     CONFIGURATIONS,
-    DEFAULT_CONFIG,
     LARGE,
     MODELS,
     PARAKEET_GPU,
@@ -68,7 +68,7 @@ class Harness:
         self.service = ScheduledTranscriptionService(
             configurations=CONFIGURATIONS,
             models=MODELS,
-            default_config=DEFAULT_CONFIG,
+            aliases=ALIASES,
             requests=RequestList(limit, non_priority_limit, 5, max_memory_bytes, priority_reserve_bytes),
             grace_s=GRACE_S,
             decoder=self.decoder,
@@ -83,11 +83,12 @@ class Harness:
         tag: int,
         chunks: int,
         model: str,
-        preferences: str | None = None,
+        priority: bool = False,
         language: str | None = None,
         prompt: str | None = None,
     ) -> RequestHandle:
-        handle = await self.service.submit(upload(tag, chunks), TranscriptionForm(model, preferences, language, prompt))
+        form = TranscriptionForm(model, language, prompt, priority)
+        handle = await self.service.submit(upload(tag, chunks), form)
         await settle()
         return handle
 
@@ -140,10 +141,10 @@ def test_selection_errors_raise_at_once_and_add_no_request(tmp_path: Path) -> No
     async def body(harness: Harness) -> None:
         with pytest.raises(ModelNotFoundError):
             await harness.submit(1, 1, "whisper-tiny")
+        with pytest.raises(ModelNotFoundError):
+            await harness.submit(1, 1, "auto")
         with pytest.raises(InvalidValueError):
-            await harness.submit(1, 1, TURBO, "performance")
-        with pytest.raises(InvalidValueError):
-            await harness.submit(1, 1, "auto", "speed")
+            await harness.submit(1, 1, "")
         with pytest.raises(InvalidValueError):
             await harness.submit(1, 1, "parakeet", language="ja")
         assert len(harness.service.requests) == 0
@@ -157,7 +158,7 @@ def test_request_list_limits(tmp_path: Path) -> None:
         handles = []
         for tag in range(1, 5):
             harness.decoder.gates.close(tag)
-            handles.append(await harness.submit(tag, 1, LARGE, "background" if tag == 4 else None))
+            handles.append(await harness.submit(tag, 1, PARAKEET_NPU if tag == 4 else LARGE))
         # Four requests that are not priority requests decode: the fifth one is over the limit.
         with pytest.raises(RequestListFullError) as full:
             await harness.submit(5, 1, LARGE)
@@ -165,9 +166,9 @@ def test_request_list_limits(tmp_path: Path) -> None:
         assert full.value.retry_after_s == 5
         for tag in range(5, 9):
             harness.decoder.gates.close(tag)
-            handles.append(await harness.submit(tag, 1, "auto", "priority"))
+            handles.append(await harness.submit(tag, 1, TURBO, priority=True))
         with pytest.raises(RequestListFullError):
-            await harness.submit(9, 1, "auto", "priority")
+            await harness.submit(9, 1, TURBO, priority=True)
         assert len(harness.service.requests) == 8
         handles[0].cancel()
         harness.decoder.gates.close(10)
@@ -182,10 +183,10 @@ def test_request_list_limits(tmp_path: Path) -> None:
 def test_priority_request_excludes_other_requests_also_during_its_decode(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         normal = await harness.submit(1, 2, LARGE)
-        background = await harness.submit(2, 2, "parakeet", "background")
+        npu = await harness.submit(2, 2, PARAKEET_NPU)
         assert harness.running() == [(LARGE, 100), (PARAKEET_NPU, 200)]
         harness.decoder.gates.close(3)
-        priority = await harness.submit(3, 1, "auto", "priority")
+        priority = await harness.submit(3, 1, TURBO, priority=True)
         # A running chunk is not stopped. After it, no chunk of another request starts on either slot.
         await harness.complete(1, 0)
         await harness.complete(2, 0)
@@ -199,7 +200,7 @@ def test_priority_request_excludes_other_requests_also_during_its_decode(tmp_pat
         # The NPU stays in use in the grace time.
         assert harness.running() == [(PARAKEET_NPU, 201)]
         await harness.complete(2, 1)
-        await background.result()
+        await npu.result()
         await harness.advance(GRACE_S)
         await harness.complete(1, 1)
         await normal.result()
@@ -209,8 +210,8 @@ def test_priority_request_excludes_other_requests_also_during_its_decode(tmp_pat
 
 def test_priority_requests_run_in_arrival_order_one_chunk_at_a_time_and_lock_each_slot(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        first = await harness.submit(1, 2, PARAKEET_NPU, "priority")
-        second = await harness.submit(2, 1, "parakeet", "priority")
+        first = await harness.submit(1, 2, PARAKEET_NPU, priority=True)
+        second = await harness.submit(2, 1, "parakeet", priority=True)
         normal = await harness.submit(3, 1, LARGE)
         # The first priority request runs on the NPU. The GPU stays free for the other requests.
         assert harness.running() == [(PARAKEET_NPU, 100)]
@@ -237,7 +238,7 @@ def test_priority_requests_run_in_arrival_order_one_chunk_at_a_time_and_lock_eac
 
 def test_a_running_chunk_of_a_priority_request_locks_each_slot_also_after_its_end(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        priority = await harness.submit(1, 2, PARAKEET_NPU, "priority")
+        priority = await harness.submit(1, 2, PARAKEET_NPU, priority=True)
         normal = await harness.submit(2, 1, LARGE)
         assert harness.running() == [(PARAKEET_NPU, 100)]
         priority.cancel()
@@ -260,7 +261,7 @@ def test_a_running_chunk_of_a_priority_request_locks_each_slot_also_after_its_en
 
 def test_a_request_runs_each_chunk_on_its_worker_in_the_order_of_the_audio(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        handle = await harness.submit(1, 3, "parakeet", "background")
+        handle = await harness.submit(1, 3, PARAKEET_NPU)
         # The GPU is free, but the request uses only its worker on the NPU, one chunk at a time.
         for index in range(3):
             assert harness.running() == [(PARAKEET_NPU, 100 + index)]
@@ -276,9 +277,9 @@ def test_a_request_runs_each_chunk_on_its_worker_in_the_order_of_the_audio(tmp_p
 @pytest.mark.parametrize("ending", ["done", "failed", "cancelled"])
 def test_grace_starts_at_the_end_of_the_last_chunk_and_blocks_only_the_gpu(tmp_path: Path, ending: str) -> None:
     async def body(harness: Harness) -> None:
-        priority = await harness.submit(1, 1, "auto", "priority")
+        priority = await harness.submit(1, 1, TURBO, priority=True)
         normal = await harness.submit(2, 1, LARGE)
-        background = await harness.submit(3, 1, "parakeet", "background")
+        npu = await harness.submit(3, 1, PARAKEET_NPU)
         assert harness.running() == [(TURBO, 100)]
         if ending == "cancelled":
             priority.cancel()
@@ -290,10 +291,10 @@ def test_grace_starts_at_the_end_of_the_last_chunk_and_blocks_only_the_gpu(tmp_p
             await settle()
         else:
             await harness.complete(1, 0)
-        # The NPU takes the background request at once; the GPU waits for the grace time.
+        # The NPU takes the normal request at once; the GPU waits for the grace time.
         assert harness.running() == [(PARAKEET_NPU, 300)]
         await harness.complete(3, 0)
-        await background.result()
+        await npu.result()
         await harness.advance(GRACE_S - 1)
         assert harness.running() == []
         await harness.advance(1)
@@ -322,7 +323,7 @@ def test_a_priority_request_with_no_chunk_that_ran_starts_no_grace(tmp_path: Pat
             harness.decoder.gates.close(1)
             if ending == "decode_failed":
                 harness.decoder.fail_tags.add(1)
-        priority = await harness.submit(1, 1, "auto", "priority")
+        priority = await harness.submit(1, 1, TURBO, priority=True)
         normal = await harness.submit(2, 1, LARGE)
         # The priority request is in work: the normal request waits.
         assert harness.running() == []
@@ -355,7 +356,7 @@ def test_a_priority_request_with_no_chunk_that_ran_starts_no_grace(tmp_path: Pat
 @pytest.mark.parametrize("ending", ["failed", "cancelled"])
 def test_a_priority_request_that_ends_after_a_chunk_ran_starts_the_grace(tmp_path: Path, ending: str) -> None:
     async def body(harness: Harness) -> None:
-        priority = await harness.submit(1, 2, "auto", "priority")
+        priority = await harness.submit(1, 2, TURBO, priority=True)
         normal = await harness.submit(2, 1, LARGE)
         await harness.complete(1, 0)
         assert harness.running() == [(TURBO, 101)]
@@ -406,12 +407,12 @@ def test_normal_requests_run_by_readiness_and_keep_the_gpu(tmp_path: Path) -> No
     _run(tmp_path, body)
 
 
-def test_background_request_keeps_the_npu_and_runs_beside_a_normal_request(tmp_path: Path) -> None:
+def test_a_normal_request_keeps_the_npu_and_runs_beside_a_normal_request_on_the_gpu(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         harness.decoder.gates.close(1)
-        older = await harness.submit(1, 1, "parakeet", "background")
-        newer = await harness.submit(2, 2, "parakeet", "background")
-        normal = await harness.submit(3, 1, LARGE)
+        older = await harness.submit(1, 1, PARAKEET_NPU)
+        newer = await harness.submit(2, 2, PARAKEET_NPU)
+        gpu = await harness.submit(3, 1, LARGE)
         assert set(harness.running()) == {(LARGE, 300), (PARAKEET_NPU, 200)}
         harness.decoder.gates.open(1)
         await settle()
@@ -421,52 +422,8 @@ def test_background_request_keeps_the_npu_and_runs_beside_a_normal_request(tmp_p
         assert set(harness.running()) == {(LARGE, 300), (PARAKEET_NPU, 100)}
         await harness.complete(1, 0)
         await harness.complete(3, 0)
-        for handle in (older, newer, normal):
+        for handle in (older, newer, gpu):
             await handle.result()
-
-    _run(tmp_path, body)
-
-
-def test_a_normal_request_takes_the_npu_after_one_chunk_of_a_background_request(tmp_path: Path) -> None:
-    async def body(harness: Harness) -> None:
-        background = await harness.submit(1, 2, "parakeet", "background")
-        assert harness.running() == [(PARAKEET_NPU, 100)]
-        normal = await harness.submit(2, 1, PARAKEET_NPU)
-        # The background request keeps the NPU only against its own class: the normal request gets it next.
-        await harness.complete(1, 0)
-        assert harness.running() == [(PARAKEET_NPU, 200)]
-        await harness.complete(2, 0)
-        await normal.result()
-        assert harness.running() == [(PARAKEET_NPU, 101)]
-        await harness.complete(1, 1)
-        await background.result()
-        assert harness.started() == [100, 200, 101]
-
-    _run(tmp_path, body)
-
-
-def test_a_normal_request_takes_the_gpu_after_one_chunk_of_a_background_request(tmp_path: Path) -> None:
-    async def body(harness: Harness) -> None:
-        harness.decoder.gates.close(1)
-        harness.decoder.gates.close(2)
-        background = await harness.submit(1, 3, LARGE, "background")
-        normal = await harness.submit(2, 1, LARGE)
-        harness.decoder.gates.open(1)
-        await settle()
-        # The worker of the background request is on the GPU.
-        assert harness.running() == [(LARGE, 100)]
-        harness.decoder.gates.open(2)
-        await settle()
-        # A normal request waits: it gets the GPU after the chunk that runs.
-        await harness.complete(1, 0)
-        assert harness.running() == [(LARGE, 200)]
-        await harness.complete(2, 0)
-        await normal.result()
-        assert harness.running() == [(LARGE, 101)]
-        await harness.complete(1, 1)
-        await harness.complete(1, 2)
-        await background.result()
-        assert harness.started() == [100, 200, 101, 102]
 
     _run(tmp_path, body)
 
@@ -539,7 +496,7 @@ def test_close_cancels_each_request_and_rejects_a_later_submit(tmp_path: Path) -
         harness.decoder.gates.close(2)
         decoding = await harness.submit(2, 1, LARGE)
         # The task of this request does not start before close.
-        not_started = await harness.service.submit(upload(3, 1), TranscriptionForm(TURBO, "priority"))
+        not_started = await harness.service.submit(upload(3, 1), TranscriptionForm(TURBO, priority=True))
         harness.service.close()
         await settle()
         assert len(harness.service.requests) == 0
@@ -547,7 +504,7 @@ def test_close_cancels_each_request_and_rejects_a_later_submit(tmp_path: Path) -
         assert [audio.closed for audio in harness.decoder.decoded] == [True]
         assert harness.service._prepare_tasks == {}
         with pytest.raises(RuntimeError):
-            await harness.service.submit(upload(4, 1), TranscriptionForm(LARGE))
+            await harness.service.submit(upload(4, 1), TranscriptionForm(LARGE, priority=False))
         # The running chunk is not stopped. Its end starts no other chunk.
         await harness.complete(1, 0)
         assert harness.running() == []
@@ -563,7 +520,7 @@ def test_close_cancels_each_request_and_rejects_a_later_submit(tmp_path: Path) -
 def test_a_failed_chunk_fails_the_request_and_other_requests_continue(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         failing = await harness.submit(1, 3, LARGE)
-        background = await harness.submit(2, 2, "parakeet", "background")
+        npu = await harness.submit(2, 2, PARAKEET_NPU)
         other = await harness.submit(3, 1, LARGE)
         harness.pool.fail(harness.call(1, 0), _failure(FailureReason.ERROR))
         await settle()
@@ -579,7 +536,7 @@ def test_a_failed_chunk_fails_the_request_and_other_requests_continue(tmp_path: 
         await harness.complete(2, 0)
         await harness.complete(2, 1)
         await other.result()
-        await background.result()
+        await npu.result()
         assert 101 not in harness.started()
 
     _run(tmp_path, body)
@@ -592,9 +549,6 @@ def test_load_failed_fails_the_waiting_requests_of_that_worker(tmp_path: Path) -
         other_worker = await harness.submit(3, 1, TURBO)
         harness.decoder.gates.close(4)
         decoding = await harness.submit(4, 1, LARGE)
-        # The configuration whisper has another worker, but the request never moves to it.
-        open_parts = await harness.submit(5, 1, "whisper", "accurate")
-        assert open_parts.selection.configuration_id == LARGE
         harness.pool.fail(harness.call(1, 0), ChunkFailedError(LARGE, FailureReason.LOAD_FAILED, "no model", 1))
         await settle()
         with pytest.raises(RequestChunkFailedError):
@@ -603,8 +557,6 @@ def test_load_failed_fails_the_waiting_requests_of_that_worker(tmp_path: Path) -
             await waiting.result()
         assert caught.value.cause.reason is FailureReason.LOAD_FAILED
         assert caught.value.cause.attempts == 0
-        with pytest.raises(RequestChunkFailedError):
-            await open_parts.result()
         # A request on another worker and a request that decodes do not fail.
         assert harness.running() == [(TURBO, 300)]
         harness.decoder.gates.open(4)
@@ -615,7 +567,7 @@ def test_load_failed_fails_the_waiting_requests_of_that_worker(tmp_path: Path) -
         await harness.complete(4, 0)
         await decoding.result()
 
-    _run(tmp_path, body, non_priority_limit=5)
+    _run(tmp_path, body)
 
 
 def test_progress_state_language_and_result(tmp_path: Path) -> None:
@@ -649,19 +601,16 @@ def test_a_prompt_without_the_capability_gives_a_warning(tmp_path: Path) -> None
 
     async def body(harness: Harness) -> None:
         results = []
-        cases: tuple[tuple[int, str, str | None, str | None], ...] = (
-            (1, LARGE, None, "word"),
-            (2, LARGE, None, None),
-            (3, TURBO, None, "word"),
-            # No candidate of no_hallucination has the capability prompt: the selection keeps parakeet-gpu.
-            (4, "auto", "no_hallucination", "word"),
+        cases: tuple[tuple[int, str, str | None], ...] = (
+            (1, LARGE, "word"),
+            (2, LARGE, None),
+            (3, TURBO, "word"),
+            (4, PARAKEET_GPU, "word"),
         )
-        for tag, model, preferences, prompt in cases:
-            handle = await harness.submit(tag, 1, model, preferences, prompt=prompt)
+        for tag, model, prompt in cases:
+            handle = await harness.submit(tag, 1, model, prompt=prompt)
             await harness.complete(tag, 0)
             results.append(await handle.result())
-            if tag == 4:
-                assert tuple(handle.configurations) == (PARAKEET_GPU,)
         assert [warning.code for warning in results[0].warnings] == [PROMPT_IGNORED]
         assert results[1].warnings == ()
         assert results[2].warnings == ()
@@ -711,20 +660,20 @@ def test_the_memory_of_the_request_list_has_a_limit_with_a_reserve_for_priority(
         fits = await harness.submit(3, 1, LARGE)
         assert fits.status is RequestState.QUEUED
         # A priority request can also use the reserve.
-        priority_too_large = await harness.submit(4, 3, "auto", "priority")
+        priority_too_large = await harness.submit(4, 3, TURBO, priority=True)
         assert harness.decoder.max_samples[4] == _max_samples(2 * CHUNK_BYTES + SLACK_BYTES)
         with pytest.raises(RequestMemoryError):
             await priority_too_large.result()
-        await harness.submit(5, 2, "auto", "priority")
+        await harness.submit(5, 2, TURBO, priority=True)
         assert len(harness.service.requests) == 3
         # The list holds 5 chunks of decoded audio: only the upload of a request fits.
-        full = await harness.submit(6, 1, "auto", "priority")
+        full = await harness.submit(6, 1, TURBO, priority=True)
         assert harness.decoder.max_samples[6] == _max_samples(SLACK_BYTES)
         with pytest.raises(RequestMemoryError):
             await full.result()
         # A request that leaves the list frees its memory.
         first.cancel()
-        await harness.submit(7, 1, "auto", "priority")
+        await harness.submit(7, 1, TURBO, priority=True)
         assert harness.decoder.max_samples[7] == _max_samples(2 * CHUNK_BYTES + SLACK_BYTES)
         harness.service.close()
         await settle()
@@ -738,11 +687,11 @@ def test_an_upload_over_the_free_memory_of_its_class_is_not_accepted(tmp_path: P
         harness = _memory_harness(tmp_path, 2 * CHUNK_BYTES, CHUNK_BYTES)
         large_upload = b"x" * (CHUNK_BYTES + 1)
         with pytest.raises(RequestMemoryError) as caught:
-            await harness.service.submit(large_upload, TranscriptionForm(LARGE))
+            await harness.service.submit(large_upload, TranscriptionForm(LARGE, priority=False))
         assert caught.value.free_bytes == CHUNK_BYTES
         assert len(harness.service.requests) == 0
         # A priority request can use the reserve for its upload.
-        await harness.service.submit(large_upload, TranscriptionForm("auto", "priority"))
+        await harness.service.submit(large_upload, TranscriptionForm(TURBO, priority=True))
         assert len(harness.service.requests) == 1
         harness.service.close()
         await settle()
@@ -779,7 +728,7 @@ def test_a_decode_that_ends_after_another_decode_checks_the_limit_again(tmp_path
 
 def test_the_audio_is_closed_after_a_decode_or_split_failure(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        handle = await harness.service.submit(fake_pipeline.BAD, TranscriptionForm(LARGE))
+        handle = await harness.service.submit(fake_pipeline.BAD, TranscriptionForm(LARGE, priority=False))
         await settle()
         with pytest.raises(DecodeFailedError) as caught:
             await handle.result()
@@ -800,7 +749,7 @@ def test_a_configuration_without_a_worker_is_rejected(tmp_path: Path) -> None:
         ScheduledTranscriptionService(
             configurations=CONFIGURATIONS,
             models=MODELS,
-            default_config=DEFAULT_CONFIG,
+            aliases=ALIASES,
             requests=RequestList(8, 4, 5),
             grace_s=GRACE_S,
             decoder=FakeDecoder(tmp_path),
@@ -811,24 +760,24 @@ def test_a_configuration_without_a_worker_is_rejected(tmp_path: Path) -> None:
         )
 
 
-def test_the_language_filters_the_candidates_before_the_labels(tmp_path: Path) -> None:
+def test_each_worker_of_the_configuration_must_know_the_language(tmp_path: Path) -> None:
     async def main() -> None:
         languages: dict[str, frozenset[str] | None] = {PARAKEET_NPU: frozenset({"de"}), PARAKEET_GPU: None}
         harness = Harness(tmp_path / "audio", languages=languages)
-        for model, language in ((TURBO, "xx"), ("whisper", "de")):
+        for model, language in ((TURBO, "xx"), (PARAKEET_NPU, "pl")):
             with pytest.raises(InvalidValueError) as error:
                 await harness.submit(1, 1, model, language=language)
             assert (error.value.status, error.value.code, error.value.param) == (400, "invalid_value", "language")
         assert len(harness.service.requests) == 0
         assert harness.decoder.decoded == []
         # A worker with no list accepts each language. The NPU worker knows only de.
-        cases: tuple[tuple[int, str, str | None, str, str], ...] = (
-            (2, PARAKEET_GPU, None, "xx", PARAKEET_GPU),
-            (3, "parakeet", "background", "pl", PARAKEET_GPU),
-            (4, "parakeet", "background", "de", PARAKEET_NPU),
+        cases: tuple[tuple[int, str, str, str], ...] = (
+            (2, PARAKEET_GPU, "xx", PARAKEET_GPU),
+            (3, "parakeet", "pl", PARAKEET_GPU),
+            (4, PARAKEET_NPU, "de", PARAKEET_NPU),
         )
-        for tag, model, preferences, language, worker in cases:
-            handle = await harness.submit(tag, 1, model, preferences, language=language)
+        for tag, model, language, worker in cases:
+            handle = await harness.submit(tag, 1, model, language=language)
             assert handle.selection.configuration_id == worker
             handle.cancel()
         await settle()

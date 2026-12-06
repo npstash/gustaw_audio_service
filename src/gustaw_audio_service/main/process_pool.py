@@ -65,10 +65,7 @@ def worker_specs(
     """
     cache_dir = models_root.parent if cache_root is None else cache_root
     specs: list[WorkerSpec] = []
-    for item in config.configurations.values():
-        # A configuration with an open part has no worker.
-        if item.engine is None or item.model is None or item.backend is None:
-            continue
+    for item in config.worker_configurations.values():
         specs.append(
             WorkerSpec(
                 configuration_id=item.id,

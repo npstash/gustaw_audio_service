@@ -22,8 +22,7 @@ CONFIGURATION_ID: str = "whisper-turbo-gpu"
 @pytest.mark.target_nuc15
 def test_whisper_loads_on_the_gpu_and_transcribes(fresh_cache_dir: Path) -> None:
     config = load_config()
-    configuration = config.configurations[CONFIGURATION_ID]
-    assert configuration.model is not None
+    configuration = config.worker_configurations[CONFIGURATION_ID]
     root = models_dir()
     model = config.models[configuration.model]
     assert is_present(root, model), f"{model.name} is not in {root}: run ./run.sh download"

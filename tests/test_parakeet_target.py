@@ -53,8 +53,7 @@ def _read_wav(path: Path) -> numpy.ndarray[tuple[int], numpy.dtype[numpy.float32
 @pytest.mark.parametrize("configuration_id", ["parakeet-gpu", "parakeet-npu"])
 def test_parakeet_loads_and_transcribes(configuration_id: str, fresh_cache_dir: Path) -> None:
     config = load_config()
-    configuration = config.configurations[configuration_id]
-    assert configuration.backend is not None and configuration.model is not None
+    configuration = config.worker_configurations[configuration_id]
     root = models_dir()
     model = config.models[configuration.model]
     assert is_present(root, model), f"{model.name} is not in {root}: run ./run.sh download"

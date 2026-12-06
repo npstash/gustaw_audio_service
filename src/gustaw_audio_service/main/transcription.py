@@ -30,14 +30,14 @@ class RequestState(enum.Enum):
 class TranscriptionForm:
     """The form fields of a request that the transcription uses.
 
-    preferences is the text of the field, with the labels separated by commas, or None.
-    language and prompt are None if the form does not have them.
+    language and prompt are None if the form does not have them. priority is True for a
+    priority request.
     """
 
     model: str
-    preferences: str | None = None
     language: str | None = None
     prompt: str | None = None
+    priority: bool = True
 
 
 class RequestHandle(ABC):
@@ -71,7 +71,7 @@ class RequestHandle(ABC):
     @property
     @abstractmethod
     def configurations(self) -> Sequence[str]:
-        """Return a list with one item: the configuration ID of the worker of the request."""
+        """Return the configuration IDs of the workers of the request: the primary, then the guard if any."""
 
     @property
     @abstractmethod
@@ -106,11 +106,12 @@ class TranscriptionService(ABC):
 
     @abstractmethod
     async def submit(self, upload: bytes, form: TranscriptionForm) -> RequestHandle:
-        """Select the worker, add the request to the request list and start its decode.
+        """Select the configuration, add the request to the request list and start its decode.
 
         Return at once, before the decode. Raise InvalidValueError or ModelNotFoundError for
-        the fields, also InvalidValueError for a language that no candidate accepts, and
-        RequestListFullError if the request list is full. Raise RuntimeError after close.
+        the fields, also InvalidValueError for a language that a worker of the configuration
+        does not accept, and RequestListFullError if the request list is full. Raise
+        RuntimeError after close.
         """
 
     @abstractmethod

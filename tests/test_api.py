@@ -17,18 +17,18 @@ from aiohttp import test_utils, web
 
 from fake_pipeline import BAD, CHUNK_SAMPLES, FakeClock, FakeDecoder, FakeSplitter, chunk_tag, upload
 from fake_worker_pool import FakeCall, FakeWorkerPool
-from gustaw_audio_service.config import BYTES_PER_MB, Config, DecodeConfig, RequestsConfig, SelectionConfig, load_config
+from gustaw_audio_service.config import BYTES_PER_MB, Config, DecodeConfig, RequestsConfig, load_config
 from gustaw_audio_service.main.api import Api
 from gustaw_audio_service.main.jobs import MemoryJobStore
 from gustaw_audio_service.main.merger import OverlapMerger
+from gustaw_audio_service.main.selection import RequestClass
 from gustaw_audio_service.main.service import ScheduledTranscriptionService
 from gustaw_audio_service.shared import ChunkFailedError, FailureReason, WorkerPoolStoppedError
 from test_selection import (
+    ALIASES,
     CONFIGURATIONS,
-    DEFAULT_CONFIG,
     LARGE,
     MODELS,
-    PARAKEET_GPU,
     PARAKEET_MAX_CHUNK_S,
     PARAKEET_NPU,
     TURBO,
@@ -52,8 +52,8 @@ def _config(limit: int, non_priority_limit: int, max_memory_bytes: int) -> Confi
     return dataclasses.replace(
         base,
         configurations=CONFIGURATIONS,
+        aliases=ALIASES,
         models=MODELS,
-        selection=SelectionConfig(default_config=DEFAULT_CONFIG),
         decode=DecodeConfig(concurrency=1, max_upload_mb=MAX_UPLOAD_MB),
         requests=RequestsConfig(
             limit=limit,
@@ -183,16 +183,15 @@ INVALID_CASES: dict[str, ErrorCase] = {
     "empty model": ({"model": " "}, upload(1), 400, "invalid_value", "model"),
     "response_format text": ({"model": TURBO, "response_format": "text"}, upload(1), 400, "invalid_value", "response_format"),
     "speakers unknown": ({"model": TURBO, "speakers": "all"}, upload(1), 400, "invalid_value", "speakers"),
-    "unknown label": ({"model": "auto", "preferences": "speed"}, upload(1), 400, "invalid_value", "preferences"),
-    "empty label": ({"model": "auto", "preferences": "priority,,fast"}, upload(1), 400, "invalid_value", "preferences"),
-    "old label performance": ({"model": "auto", "preferences": "performance"}, upload(1), 400, "invalid_value", "preferences"),
-    "old label quality": ({"model": TURBO, "preferences": "quality"}, upload(1), 400, "invalid_value", "preferences"),
+    "priority not a boolean": ({"model": TURBO, "priority": "yes"}, upload(1), 400, "invalid_value", "priority"),
+    "priority in upper case": ({"model": TURBO, "priority": "TRUE"}, upload(1), 400, "invalid_value", "priority"),
     "unknown language": ({"model": TURBO, "language": "xx"}, upload(1), 400, "invalid_value", "language"),
-    "language of no candidate": ({"model": "parakeet", "language": "ja"}, upload(1), 400, "invalid_value", "language"),
+    "language of the alias parakeet": ({"model": "parakeet", "language": "ja"}, upload(1), 400, "invalid_value", "language"),
     "prompt over MAX_FIELD": ({"model": TURBO, "prompt": "x" * (64 * 1024 + 1)}, upload(1), 400, "invalid_value", "prompt"),
     "unknown model": ({"model": "whisper-tiny"}, upload(1), 404, "model_not_found", "model"),
-    "unknown model and label": ({"model": "whisper-tiny", "preferences": "speed"}, upload(1), 404, "model_not_found", "model"),
-    "empty model and unknown label": ({"model": " ", "preferences": "speed"}, upload(1), 400, "invalid_value", "model"),
+    "removed model auto": ({"model": "auto"}, upload(1), 404, "model_not_found", "model"),
+    "unknown model and language": ({"model": "whisper-tiny", "language": "xx"}, upload(1), 404, "model_not_found", "model"),
+    "empty model and unknown language": ({"model": " ", "language": "xx"}, upload(1), 400, "invalid_value", "model"),
     "decode failed": ({"model": TURBO}, BAD, 400, "decode_failed", "file"),
     "too large": ({"model": TURBO}, b"1 1" + b" " * 2046, 413, "upload_too_large", "file"),
 }
@@ -220,13 +219,15 @@ def test_transcription_errors_give_the_error_form(tmp_path: Path, case: ErrorCas
 
 def test_transcription_returns_json_and_verbose_json(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        response = await harness.post("/v1/audio/transcriptions", {"model": "auto"}, upload(1, 2))
+        response = await harness.post("/v1/audio/transcriptions", {"model": "default"}, upload(1, 2))
         assert response.status == 200
         assert await response.json() == {"text": "c100 c101"}
+        assert harness.pool.calls[0].configuration_id == TURBO
         fields = {
             "model": LARGE,
-            # The only candidate stays; the label gives the class priority.
-            "preferences": "priority",
+            "priority": " true ",
+            # A field that is not in the form table has no effect, also the removed field preferences.
+            "preferences": "speed,,background",
             "response_format": "verbose_json",
             "language": " PL ",
             "prompt": "Gustaw",
@@ -250,6 +251,24 @@ def test_transcription_returns_json_and_verbose_json(tmp_path: Path) -> None:
         assert [(call.language, call.prompt) for call in harness.pool.calls[2:]] == [("pl", "Gustaw")] * 2
 
     _run(tmp_path, body, auto_complete=True)
+
+
+def test_the_field_priority_sets_the_class_of_the_request(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        cases: tuple[tuple[int, Fields, RequestClass], ...] = (
+            (1, {"model": TURBO, "priority": "false"}, RequestClass.NORMAL),
+            (2, {"model": TURBO, "priority": "true"}, RequestClass.PRIORITY),
+            (3, {"model": TURBO}, RequestClass.PRIORITY),
+            (4, {"model": TURBO, "priority": ""}, RequestClass.PRIORITY),
+        )
+        for tag, fields, _ in cases:
+            # The decode waits: each request stays in the request list.
+            harness.decoder.gates.close(tag)
+            response = await harness.post("/v1/audio/jobs", fields, upload(tag))
+            assert response.status == 202
+        assert [request.request_class for request in harness.service.requests.requests] == [item[2] for item in cases]
+
+    _run(tmp_path, body)
 
 
 def test_a_body_that_is_not_a_multipart_form_gives_400(tmp_path: Path) -> None:
@@ -287,7 +306,7 @@ def test_a_full_request_list_gives_429_with_retry_after(tmp_path: Path) -> None:
         response = await harness.post("/v1/audio/jobs", {"model": TURBO}, upload(1))
         assert response.status == 202
         for path in ("/v1/audio/transcriptions", "/v1/audio/jobs"):
-            response = await harness.post(path, {"model": "auto"}, upload(2))
+            response = await harness.post(path, {"model": "default"}, upload(2))
             await _error(response, 429, "rate_limit_error", "request_list_full", None)
             assert response.headers["Retry-After"] == "5"
         harness.decoder.gates.open(1)
@@ -504,14 +523,14 @@ def test_delete_cancels_a_running_job_and_removes_a_done_job(tmp_path: Path) -> 
     _run(tmp_path, body)
 
 
-def test_models_lists_the_workers_the_open_configurations_auto_and_default(tmp_path: Path) -> None:
+def test_models_lists_the_configurations_then_the_aliases(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         response = await harness.client.get("/v1/models")
         assert response.status == 200
         models = await response.json()
         assert models["object"] == "list"
         entries = {entry["id"]: entry for entry in models["data"]}
-        assert list(entries) == [*CONFIGURATIONS, "auto", "default"]
+        assert list(entries) == [*CONFIGURATIONS, *ALIASES]
         common = {"object": "model", "created": CREATED, "owned_by": "gustaw_audio_service"}
         assert entries[TURBO] == {
             "id": TURBO,
@@ -519,24 +538,15 @@ def test_models_lists_the_workers_the_open_configurations_auto_and_default(tmp_p
             "engine": "whisper",
             "model_name": "turbo",
             "backend": "GPU",
-            "traits": ["fast"],
+            "traits": [],
             "max_chunk_s": 30,
             "capabilities": ["language_detection", "prompt", "word_times"],
         }
-        assert entries[PARAKEET_NPU]["traits"] == ["fast", "no_hallucination"]
+        assert entries[PARAKEET_NPU]["traits"] == ["no_hallucination"]
         assert entries[PARAKEET_NPU]["max_chunk_s"] == PARAKEET_MAX_CHUNK_S
         assert entries[PARAKEET_NPU]["capabilities"] == ["word_times"]
-        # A configuration with open parts has its fixed parts and its candidates.
-        assert entries["whisper"] == {"id": "whisper", **common, "engine": "whisper", "candidates": [TURBO, LARGE]}
-        assert entries["parakeet"] == {
-            "id": "parakeet",
-            **common,
-            "engine": "parakeet",
-            "model_name": "tdt",
-            "candidates": [PARAKEET_GPU, PARAKEET_NPU],
-        }
-        assert entries["auto"] == {"id": "auto", **common, "candidates": [TURBO, LARGE, PARAKEET_GPU, PARAKEET_NPU]}
-        assert entries["default"] == {"id": "default", **common, "engine": "whisper", "candidates": [TURBO, LARGE]}
+        for alias, target in ALIASES.items():
+            assert entries[alias] == {"id": alias, **common, "alias_of": target}
 
     _run(tmp_path, body)
 

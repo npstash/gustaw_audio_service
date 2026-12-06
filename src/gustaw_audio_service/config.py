@@ -26,10 +26,10 @@ CONFIG_FILE: str = "config.yaml"
 
 ENGINES: frozenset[str] = frozenset({"whisper", "parakeet"})
 BACKENDS: frozenset[str] = frozenset({"GPU", "NPU"})
-# The configuration IDs that the field model of a request uses for its own values.
-RESERVED_IDS: frozenset[str] = frozenset({"auto", "default"})
-# The preference labels that are not traits. A trait of a model must not have one of these names.
-FIXED_LABELS: frozenset[str] = frozenset({"priority", "background", "language_detection"})
+# The alias that a request with no other choice uses. The configuration file must have it.
+DEFAULT_ALIAS: str = "default"
+# The trait of a model that writes no text in silence and no repetitions. The code reads it.
+NO_HALLUCINATION: str = "no_hallucination"
 # The key in "models" of the voice activity detector.
 VAD_MODEL: str = "silero-vad"
 # The bytes of one MB of the configuration file.
@@ -57,44 +57,31 @@ class ServerConfig:
 class ModelSource:
     """A model on Hugging Face at one commit.
 
-    traits and max_chunk_s are None for a model that has no such key. A model that a
-    configuration uses has both.
+    traits is empty for a model with no such key. max_chunk_s is None for a model with no such
+    key. A model that a configuration uses has max_chunk_s.
     """
 
     name: str
     repo: str
     revision: str
     files: tuple[str, ...] | None
-    traits: tuple[str, ...] | None = None
+    traits: tuple[str, ...] = ()
     max_chunk_s: float | None = None
 
 
 @dataclass(frozen=True)
 class EngineConfig:
-    """A configuration: the fixed parts engine, model and backend. None is an open part.
+    """A worker configuration: the engine, the model and the backend of one worker process.
 
-    runtime_layer_caching is the value of the key of a worker configuration, or None without
-    the key. None uses workers.runtime_layer_caching.
+    runtime_layer_caching is the value of the key of the configuration, or None without the
+    key. None uses workers.runtime_layer_caching.
     """
 
     id: str
-    engine: str | None
-    model: str | None
-    backend: str | None
+    engine: str
+    model: str
+    backend: str
     runtime_layer_caching: bool | None = None
-
-    @property
-    def is_worker(self) -> bool:
-        """Return True if the configuration fixes each part: it is one worker process."""
-        return self.engine is not None and self.model is not None and self.backend is not None
-
-    def matches(self, worker: EngineConfig) -> bool:
-        """Return True if the worker configuration has each fixed part of this configuration."""
-        return (
-            self.engine in (None, worker.engine)
-            and self.model in (None, worker.model)
-            and self.backend in (None, worker.backend)
-        )
 
 
 @dataclass(frozen=True)
@@ -106,11 +93,6 @@ class WorkersConfig:
     def caching(self, item: EngineConfig) -> bool:
         """Return the value of RUNTIME_LAYER_CACHING of the worker configuration item."""
         return self.runtime_layer_caching if item.runtime_layer_caching is None else item.runtime_layer_caching
-
-
-@dataclass(frozen=True)
-class SelectionConfig:
-    default_config: str
 
 
 @dataclass(frozen=True)
@@ -176,9 +158,10 @@ class PersonaDbConfig:
 class Config:
     server: ServerConfig
     configurations: Mapping[str, EngineConfig]
+    # Each alias with the ID of its configuration, in the order of the file.
+    aliases: Mapping[str, str]
     models: Mapping[str, ModelSource]
     workers: WorkersConfig
-    selection: SelectionConfig
     requests: RequestsConfig
     scheduler: SchedulerConfig
     decode: DecodeConfig
@@ -187,6 +170,11 @@ class Config:
     jobs: JobsConfig
     speakers: SpeakersConfig
     persona_db: PersonaDbConfig
+
+    @property
+    def worker_configurations(self) -> Mapping[str, EngineConfig]:
+        """Return the worker configurations in the order of the file."""
+        return self.configurations
 
 
 class _Section:
@@ -277,50 +265,47 @@ def _model(name: str, section: _Section) -> ModelSource:
     if not _COMMIT_ID.fullmatch(revision):
         raise ConfigError(f"models.{name}.revision: expected a full commit ID (40 hex digits)")
     files = section.strings("files") if section.has("files") else None
-    traits = section.strings("traits", allow_empty=True) if section.has("traits") else None
-    if traits is not None:
-        for trait in traits:
-            if trait in FIXED_LABELS:
-                raise ConfigError(f"models.{name}.traits: {trait!r} is a fixed preference label")
+    traits = section.strings("traits", allow_empty=True) if section.has("traits") else ()
     max_chunk_s = section.number("max_chunk_s") if section.has("max_chunk_s") else None
     section.close()
     return ModelSource(name=name, repo=repo, revision=revision, files=files, traits=traits, max_chunk_s=max_chunk_s)
 
 
 def _configuration(config_id: str, section: _Section) -> EngineConfig:
-    engine = section.string("engine", ENGINES) if section.has("engine") else None
-    model = section.string("model") if section.has("model") else None
-    backend = section.string("backend", BACKENDS) if section.has("backend") else None
+    engine = section.string("engine", ENGINES)
+    model = section.string("model")
+    backend = section.string("backend", BACKENDS)
     caching = section.boolean("runtime_layer_caching") if section.has("runtime_layer_caching") else None
     section.close()
-    if model is not None and engine is None:
-        raise ConfigError(f"configurations.{config_id}.model: a model needs an engine")
-    if engine is not None and backend is not None and backend not in ENGINE_BACKENDS[engine]:
+    if backend not in ENGINE_BACKENDS[engine]:
         raise ConfigError(f"configurations.{config_id}.backend: {engine} cannot run on {backend}")
-    item = EngineConfig(id=config_id, engine=engine, model=model, backend=backend, runtime_layer_caching=caching)
-    if caching is not None and not item.is_worker:
-        raise ConfigError(
-            f"configurations.{config_id}.runtime_layer_caching: only a configuration that fixes "
-            "the engine, the model and the backend can have this key"
-        )
-    return item
+    return EngineConfig(id=config_id, engine=engine, model=model, backend=backend, runtime_layer_caching=caching)
 
 
 def _check_model(item: EngineConfig, models: Mapping[str, ModelSource]) -> None:
     """Raise ConfigError if the model of the configuration is not valid for it."""
-    if item.model is None:
-        return
     model = models.get(item.model)
     if model is None:
         raise ConfigError(f"configurations.{item.id}.model: {item.model!r} is not a key of models")
-    if model.traits is None or model.max_chunk_s is None:
-        raise ConfigError(f"models.{item.model}: a model of a configuration needs traits and max_chunk_s")
+    if model.max_chunk_s is None:
+        raise ConfigError(f"models.{item.model}: a model of a configuration needs max_chunk_s")
     # The parakeet encoder has a static input of PARAKEET_WINDOW_S. A longer chunk cannot run.
     if item.engine == "parakeet" and model.max_chunk_s > PARAKEET_WINDOW_S:
         raise ConfigError(
             f"models.{item.model}.max_chunk_s: {model.max_chunk_s:g} is more than the "
             f"parakeet window of {PARAKEET_WINDOW_S:g} s"
         )
+
+
+def _check_aliases(aliases: Mapping[str, str], configurations: Mapping[str, object]) -> None:
+    """Raise ConfigError for an alias with the ID of a configuration, of an unknown configuration, or no DEFAULT_ALIAS."""
+    for alias, target in aliases.items():
+        if alias in configurations:
+            raise ConfigError(f"aliases.{alias}: the alias has the ID of a configuration")
+        if target not in configurations:
+            raise ConfigError(f"aliases.{alias}: {target!r} is not an ID of configurations")
+    if DEFAULT_ALIAS not in aliases:
+        raise ConfigError(f"aliases.{DEFAULT_ALIAS}: missing")
 
 
 def parse_config(data: object) -> Config:
@@ -349,13 +334,12 @@ def parse_config(data: object) -> Config:
     if not configurations:
         raise ConfigError("configurations: expected at least one configuration")
     for item in configurations.values():
-        if item.id in RESERVED_IDS:
-            raise ConfigError(f"configurations.{item.id}: the ID {item.id} is reserved")
         _check_model(item, models)
-    # auto has each worker as a candidate: it needs at least one worker.
-    workers_of_file = [item for item in configurations.values() if item.is_worker]
-    if not workers_of_file:
-        raise ConfigError("configurations: expected at least one configuration that fixes the engine, the model and the backend")
+
+    aliases_section = root.section("aliases")
+    aliases = {alias: aliases_section.string(alias) for alias in aliases_section.keys()}
+    aliases_section.close()
+    _check_aliases(aliases, configurations)
 
     workers_section = root.section("workers")
     workers = WorkersConfig(
@@ -363,15 +347,6 @@ def parse_config(data: object) -> Config:
         runtime_layer_caching=workers_section.boolean("runtime_layer_caching"),
     )
     workers_section.close()
-
-    selection_section = root.section("selection")
-    selection = SelectionConfig(default_config=selection_section.string("default_config"))
-    selection_section.close()
-    default = configurations.get(selection.default_config)
-    if default is None:
-        raise ConfigError(f"selection.default_config: {selection.default_config!r} is not an ID of configurations")
-    if not any(default.matches(worker) for worker in workers_of_file):
-        raise ConfigError(f"selection.default_config: the configuration {default.id!r} has no candidate worker")
 
     requests_section = root.section("requests")
     requests = RequestsConfig(
@@ -429,9 +404,9 @@ def parse_config(data: object) -> Config:
     return Config(
         server=server,
         configurations=configurations,
+        aliases=aliases,
         models=models,
         workers=workers,
-        selection=selection,
         requests=requests,
         scheduler=scheduler,
         decode=decode,

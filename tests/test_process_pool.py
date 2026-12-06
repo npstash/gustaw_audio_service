@@ -1,7 +1,6 @@
 """Tests of the worker pool with real worker processes and the fake engine provider."""
 
 import asyncio
-import dataclasses
 import functools
 import time
 from collections.abc import Awaitable, Callable
@@ -322,7 +321,7 @@ def test_two_workers_for_one_configuration_are_rejected(tmp_path: Path) -> None:
 def test_worker_specs_have_one_worker_for_each_worker_configuration(tmp_path: Path) -> None:
     config = load_config()
     specs = worker_specs(config, tmp_path / "models")
-    workers = [item.id for item in config.configurations.values() if item.is_worker]
+    workers = list(config.worker_configurations)
     assert [spec.configuration_id for spec in specs] == workers
     assert len(workers) == 4
     turbo = specs[0]
@@ -338,11 +337,7 @@ def test_worker_specs_have_one_worker_for_each_worker_configuration(tmp_path: Pa
     }
 
 
-def test_worker_specs_skip_a_configuration_with_an_open_part_and_reject_an_unknown_engine(tmp_path: Path) -> None:
+def test_worker_specs_reject_an_unknown_engine(tmp_path: Path) -> None:
     config = load_config()
-    first = next(iter(config.configurations.values()))
-    without_backend = {**config.configurations, first.id: dataclasses.replace(first, backend=None)}
-    specs = worker_specs(dataclasses.replace(config, configurations=without_backend), tmp_path, tmp_path)
-    assert first.id not in [spec.configuration_id for spec in specs]
     with pytest.raises(UnknownEngineError):
         worker_specs(config, tmp_path, tmp_path, registry={})
