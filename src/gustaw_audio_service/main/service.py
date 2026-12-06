@@ -26,7 +26,7 @@ from gustaw_audio_service.main.errors import (
 from gustaw_audio_service.main.merger import Merger, MergeWarning, Transcript
 from gustaw_audio_service.main.requests import SAMPLE_BYTES, Phase, Request, RequestList
 from gustaw_audio_service.main.scheduler import ChunkScheduler
-from gustaw_audio_service.main.selection import BACKEND_ORDER, Catalog, Selection, select
+from gustaw_audio_service.main.selection import Catalog, Selection, select
 from gustaw_audio_service.main.preprocess import EMPTY_RESULT, TimeMap, chunk_speech, join, shift
 from gustaw_audio_service.main.splitter import Split, Splitter, seconds_to_samples
 from gustaw_audio_service.main.transcription import (
@@ -37,7 +37,7 @@ from gustaw_audio_service.main.transcription import (
 )
 from gustaw_audio_service.main.vad import Speech, VoiceActivityDetector, find_speech
 from gustaw_audio_service.main.worker_pool import WorkerPool
-from gustaw_audio_service.shared import Audio, ChunkFailedError, ChunkResult, FailureReason, audio_duration
+from gustaw_audio_service.shared import BACKENDS, Audio, ChunkFailedError, ChunkResult, FailureReason, audio_duration
 
 # The code of the warning for a prompt that a worker of the request does not support.
 PROMPT_IGNORED: str = "prompt_ignored"
@@ -284,7 +284,7 @@ class ScheduledTranscriptionService(TranscriptionService):
             self._dispatch_again = True
             while self._dispatch_again:
                 self._dispatch_again = False
-                for backend in BACKEND_ORDER:
+                for backend in BACKENDS:
                     request = self._scheduler.next_request(backend)
                     if request is not None:
                         self._start_chunk(request)

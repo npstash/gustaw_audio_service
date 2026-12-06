@@ -164,3 +164,5 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261206-04 Opus-5.5 e4b81631ba1c A failure of the primary or the guard chunk fails the combined request when both chunks ended
 - 20261206-05 Opus-5.5 d5a09306a49c The service finds the speech parts of each chunk after the split, before the request is ready
 - 20261206-06 Opus-5.5 d5a09306a49c Only the part of a speech part in the chunk gets the margin; a chunk with no speech part uses no slot
+- 20261206-07 Opus-5.5 ed6741eca073 The section engines of the configuration file gives the engine provider of each engine name as <module>:<class>; the code outside the provider modules uses no engine name
+- 20261206-08 Opus-5.5 ed6741eca073 Each engine provider class declares its backends and its chunk limit; the configuration validation reads them from the provider

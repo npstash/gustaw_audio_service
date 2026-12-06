@@ -39,6 +39,7 @@ The service writes one log line for each request to the standard output.
 
 `config/config.yaml` holds the default values, the configurations and the models. The keys are in [DESIGN.md](sdd/DESIGN.md), section 8.2.
 
+- `engines` gives the engine provider of each engine name, as `<module>:<class>`. The provider gives the backends of the engine and its chunk limit. The code uses no engine name.
 - A worker configuration fixes `engine`, `model` and `backend`: one worker process.
 - A combined configuration names two worker configurations on different backends with `combine`. The worker whose model has the trait `no_hallucination` is the guard.
 - Each model has a Hugging Face repository and a full commit ID. A model of a configuration also has `max_chunk_s`, and optional `traits`.
@@ -119,7 +120,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/cli.py` | The command line. |
 | `src/gustaw_audio_service/config.py` | The selection, the load and the validation of the configuration file. |
 | `src/gustaw_audio_service/download.py` | The model download. |
-| `src/gustaw_audio_service/shared.py` | The value types and the errors of the main process and the worker: audio, chunk result, capabilities, failures. Also PARAKEET_WINDOW. |
+| `src/gustaw_audio_service/shared.py` | The value types and the errors of the main process and the worker: audio, chunk result, capabilities, failures. Also BACKENDS. |
 | `src/gustaw_audio_service/main/` | The main process. |
 | `src/gustaw_audio_service/main/worker_pool.py` | The interface of the worker pool. |
 | `src/gustaw_audio_service/main/process_pool.py` | The worker pool with one worker process for each worker configuration. |
@@ -144,7 +145,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/main/server.py` | The start and the stop of the service: the loads, the HTTP server, the signals. |
 | `src/gustaw_audio_service/worker/` | The worker process. |
 | `src/gustaw_audio_service/worker/engine.py` | The interface of an engine provider. |
-| `src/gustaw_audio_service/worker/registry.py` | The engine providers by engine name. |
+| `src/gustaw_audio_service/worker/registry.py` | The load of an engine provider from its reference in the configuration file. |
 | `src/gustaw_audio_service/worker/whisper.py` | The engine provider `whisper`. |
 | `src/gustaw_audio_service/worker/parakeet.py` | The engine provider `parakeet`: the encoder, the greedy TDT decode, the words and the segments. |
 | `src/gustaw_audio_service/worker/parakeet_features.py` | The mel features of Parakeet with NumPy. |

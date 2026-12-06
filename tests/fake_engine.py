@@ -1,5 +1,6 @@
-"""A fake engine provider for the tests of the worker and the worker pool.
+"""Fake engine providers for the tests of the configuration, the worker and the worker pool.
 
+The configuration of a test gives a fake provider with a reference, e.g. "fake_engine:FakeEngine".
 The first sample of a chunk selects the behaviour (the constants below). The fake writes its
 loads and its state into state_dir: each worker process is a new process, so the state must be
 in files. The spawn start method pickles functools.partial of this class.
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import numpy
 
-from gustaw_audio_service.shared import Audio, Capabilities, ChunkResult, Segment, Word, audio_duration
+from gustaw_audio_service.shared import BACKENDS, GPU, Audio, Capabilities, ChunkResult, Segment, Word, audio_duration
 from gustaw_audio_service.worker.engine import EngineProvider
 
 OK: float = 0.0
@@ -31,6 +32,8 @@ HANG_S: float = 60.0
 CAPABILITIES: Capabilities = Capabilities(language_detection=True, prompt=False, word_times=True)
 # The languages of each model of the fake.
 LANGUAGES: frozenset[str] = frozenset({"en", "pl"})
+# The chunk limit of FakeLimitedEngine, in seconds.
+CHUNK_LIMIT_S: float = 20.0
 
 
 def chunk(behaviour: float, samples: int = 1600) -> Audio:
@@ -63,6 +66,14 @@ class FakeEngine(EngineProvider):
         self._fail_load_from = fail_load_from
         self._slow_load_from = slow_load_from
         self._load_s = load_s
+
+    @classmethod
+    def backends(cls) -> frozenset[str]:
+        return frozenset(BACKENDS)
+
+    @classmethod
+    def chunk_limit_s(cls) -> float | None:
+        return None
 
     @property
     def capabilities(self) -> Capabilities:
@@ -106,3 +117,19 @@ class FakeEngine(EngineProvider):
             segments=(Segment(start=0.0, end=duration, text=text),),
             words=(Word(start=0.0, end=duration, word="samples"),),
         )
+
+
+class FakeGpuEngine(FakeEngine):
+    """A fake engine that runs only on the GPU."""
+
+    @classmethod
+    def backends(cls) -> frozenset[str]:
+        return frozenset({GPU})
+
+
+class FakeLimitedEngine(FakeEngine):
+    """A fake engine with the chunk limit CHUNK_LIMIT_S."""
+
+    @classmethod
+    def chunk_limit_s(cls) -> float | None:
+        return CHUNK_LIMIT_S

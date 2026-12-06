@@ -21,8 +21,6 @@ from gustaw_audio_service.shared import (
 )
 from gustaw_audio_service.worker.engine import EngineFactory
 from gustaw_audio_service.worker.process import OPENVINO_CACHE_FOLDER, WorkerSpec
-from gustaw_audio_service.worker.registry import UnknownEngineError
-from gustaw_audio_service.worker.whisper import WhisperProvider
 
 CHUNK_TIMEOUT_S: float = 2.0
 STOP_GRACE_S: float = 2.0
@@ -324,10 +322,11 @@ def test_worker_specs_have_one_worker_for_each_worker_configuration(tmp_path: Pa
     workers = list(config.worker_configurations)
     assert [spec.configuration_id for spec in specs] == workers
     assert len(workers) == 4
-    turbo = specs[0]
-    assert (turbo.engine, turbo.backend, turbo.factory) == ("whisper", "GPU", WhisperProvider)
-    assert turbo.model_dir == tmp_path / "models" / "whisper-large-v3-turbo"
-    assert turbo.cache_dir == tmp_path
+    for spec, item in zip(specs, config.worker_configurations.values(), strict=True):
+        assert (spec.engine, spec.backend) == (item.engine, item.backend)
+        assert spec.factory is config.engines[item.engine].provider
+        assert spec.model_dir == tmp_path / "models" / item.model
+        assert spec.cache_dir == tmp_path
     # parakeet-gpu has its own value false; the others use workers.runtime_layer_caching (true).
     assert {spec.configuration_id: spec.runtime_layer_caching for spec in specs} == {
         "whisper-turbo-gpu": True,
@@ -336,8 +335,3 @@ def test_worker_specs_have_one_worker_for_each_worker_configuration(tmp_path: Pa
         "parakeet-npu": True,
     }
 
-
-def test_worker_specs_reject_an_unknown_engine(tmp_path: Path) -> None:
-    config = load_config()
-    with pytest.raises(UnknownEngineError):
-        worker_specs(config, tmp_path, tmp_path, registry={})

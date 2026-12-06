@@ -13,7 +13,21 @@ from gustaw_audio_service.shared import Audio, Capabilities, ChunkResult
 
 
 class EngineProvider(ABC):
-    """One speech engine. The worker calls load one time, then transcribe for each chunk."""
+    """One speech engine. The worker calls load one time, then transcribe for each chunk.
+
+    The class methods give the facts of the engine. The configuration reads them with no
+    instance and no load.
+    """
+
+    @classmethod
+    @abstractmethod
+    def backends(cls) -> frozenset[str]:
+        """Return the backends (items of BACKENDS) that the engine can run on."""
+
+    @classmethod
+    @abstractmethod
+    def chunk_limit_s(cls) -> float | None:
+        """Return the maximum chunk length in seconds that the engine accepts, or None for no limit."""
 
     @property
     @abstractmethod
@@ -30,7 +44,7 @@ class EngineProvider(ABC):
 
     @abstractmethod
     def load(self, model_dir: Path, backend: str, cache_dir: Path | None) -> None:
-        """Load the model of model_dir on the backend (GPU or NPU).
+        """Load the model of model_dir on the backend, an item of backends.
 
         cache_dir is the folder of the OpenVINO model cache (CACHE_DIR). With None, the provider
         gives no CACHE_DIR to OpenVINO. An error means that the model did not load.

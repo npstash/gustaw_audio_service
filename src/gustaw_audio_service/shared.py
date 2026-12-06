@@ -19,9 +19,11 @@ import numpy.typing
 # The sample rate of each chunk, in Hz. A chunk is float32 PCM, mono.
 SAMPLE_RATE: int = 16000
 
-# PARAKEET_WINDOW: the static input length of the Parakeet encoder, in seconds. A parakeet
-# configuration with a longer max_chunk_s is not valid. The configuration and the provider use it.
-PARAKEET_WINDOW_S: float = 30.0
+# BACKENDS: the backends of the workers. Each one is one slot of the chunk scheduler, in the order
+# that the scheduler fills them.
+GPU: str = "GPU"
+NPU: str = "NPU"
+BACKENDS: tuple[str, ...] = (GPU, NPU)
 
 # The audio of one chunk: a one-dimensional array of float32 samples at SAMPLE_RATE, mono.
 type Audio = numpy.typing.NDArray[numpy.float32]

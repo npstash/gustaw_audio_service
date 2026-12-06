@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from gustaw_audio_service.main.clock import Clock
 from gustaw_audio_service.main.requests import Request, RequestList
-from gustaw_audio_service.main.selection import BACKEND_ORDER, GPU, RequestClass
+from gustaw_audio_service.main.selection import RequestClass
+from gustaw_audio_service.shared import BACKENDS, GPU
 
 
 class ChunkScheduler:
@@ -20,7 +21,7 @@ class ChunkScheduler:
         self._requests = requests
         self._grace_s = grace_s
         self._clock = clock
-        self._busy: dict[str, Request | None] = {backend: None for backend in BACKEND_ORDER}
+        self._busy: dict[str, Request | None] = {backend: None for backend in BACKENDS}
         # A normal request that started keeps its slots against the other normal requests.
         self._holders: dict[str, Request] = {}
         # The chunks of priority requests that run, also of requests that ended.

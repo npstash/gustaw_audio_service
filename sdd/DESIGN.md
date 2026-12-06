@@ -15,7 +15,7 @@ The audio service changes speech to text for several clients. A client sends aud
 - Constraints:
   - Target host: one Intel GPU and one Intel NPU. No engine runs on the CPU.
   - The GPU runs one chunk at a time. The NPU runs one chunk at a time.
-  - Whisper runs only on the GPU. Parakeet runs on the GPU and on the NPU.
+  - Whisper runs only on the GPU. Parakeet runs on the GPU and on the NPU. Each engine provider declares its backends (section 6.2.2).
   - The service listens on `127.0.0.1` only, with no TLS and no authentication.
   - The service needs no mounted media folder. A client uploads its audio.
   - The real speaker provider is out of scope. This design defines its interface.
@@ -122,7 +122,7 @@ flowchart TD
 ### 5.2 Worker
 
 - **worker loop:** loads the model, then transcribes the chunks of the pipe (section 6.2.4).
-- **registry:** the engine providers by the engine name of the configuration.
+- **registry:** loads the engine provider of each engine from its reference in the section `engines` of the configuration file (section 8.2). The code uses no engine name.
 - **engine provider:** the interface to one speech engine (section 6.2.2). The configuration gives the provider and the backend of each worker.
   - **whisper:** OpenVINO GenAI `WhisperPipeline`, with word timestamps on. Each call asks for segment times and word times. The vocabulary prompt goes with each call as `hotwords`. A request language goes to the call. Without it, the pipeline detects the language.
     - The construction sets `word_timestamps`. With the OpenVINO model cache on, it also sets the OpenVINO property `CACHE_DIR` (section 6.2.2).
@@ -134,7 +134,7 @@ flowchart TD
     - The language of the chunk result is the detected language, else the request language.
   - **parakeet:** Parakeet TDT 0.6b v3 with OpenVINO. The model is the fp32 ONNX export of `istupakov/parakeet-tdt-0.6b-v3-onnx`: an encoder, a decoder with the joint network, and the vocabulary. OpenVINO reads the ONNX files at the load. The service converts no model.
     - **Features.** The provider computes the 128 mel features of the NeMo preprocessor with NumPy, on one CPU thread: pre-emphasis 0.97, a reflection of 256 samples at each end of the chunk (a chunk of one sample gets copies of that sample), a symmetric Hann window of 400 samples in an FFT of 512, a step of 160 samples, a Slaney mel filterbank, the log with the guard 2⁻²⁴, and a normalization of each feature over the frames of the chunk. Thus a chunk of N samples has N // 160 + 1 frames.
-    - **Encoder.** The encoder has one static input of PARAKEET_WINDOW (30 s), 3001 frames, on the GPU and on the NPU. The provider pads the features of a chunk with zeros and gives the true frame count. A chunk with more than 3001 frames is a failed chunk. One encoder frame is PARAKEET_FRAME (80 ms) of audio.
+    - **Encoder.** The encoder has one static input of PARAKEET_WINDOW (30 s), 3001 frames, on the GPU and on the NPU. The provider pads the features of a chunk with zeros and gives the true frame count. A chunk with more than 3001 frames is a failed chunk. PARAKEET_WINDOW is the chunk limit of the provider (section 6.2.2). One encoder frame is PARAKEET_FRAME (80 ms) of audio.
     - **Decoder.** The decoder with the joint network runs on the backend of the encoder. The provider runs the greedy decode of the token-and-duration transducer (TDT): for each step, the joint network gives a token or blank and a duration of 0 to 4 encoder frames. The provider keeps each token with its frame. At most PARAKEET_MAX_SYMBOLS (10) tokens follow each other with no duration.
     - **Words.** The provider removes each special token of the vocabulary, e.g. `<unk>` or `<|pl|>`: a token that starts with `<` and ends with `>`. A word starts at a token that starts with `▁`. Its start is the frame of its first token. Its end is the frame of its last token plus the duration of that token, at least one frame. The provider limits each time to the chunk.
     - **Segments.** A segment ends after a word that ends with `.`, `?` or `!`, and at the end of the chunk. Its start and its end are the times of its first and its last word. Its text is its words, separated by one space.
@@ -257,7 +257,7 @@ The result has no word list. The service uses word times only inside. Each time 
 - A combined configuration names two worker configurations on different backends. The model of one of them has the trait `no_hallucination`: this worker is the guard. The other worker is the primary. A combined configuration has no worker of its own (section 6.1.4, "Combined configuration").
 - An alias is a name of a configuration. The configuration file gives the aliases. The alias `default` is required.
 
-The model of a worker has `traits` and `max_chunk_s` (section 8.2). The code reads the traits; it uses no model name. A worker has these properties:
+The model of a worker has `traits` and `max_chunk_s` (section 8.2). The code reads the traits and the facts of the engine providers (section 6.2.2). It uses no engine name and no model name. A worker has these properties:
 
 | Property | Description |
 | --- | --- |
@@ -275,6 +275,13 @@ The model of a worker has `traits` and `max_chunk_s` (section 8.2). The code rea
 - The entry of a worker configuration has the properties above. `traits` and `capabilities` are lists.
 - The entry of a combined configuration has the fields `primary` and `guard` (the IDs of its two worker configurations) and `max_chunk_s` (section 6.1.2).
 - The entry of an alias has one more field `alias_of`: the ID of its configuration.
+
+Default engines:
+
+| Engine | Engine provider | Backends | Chunk limit |
+| --- | --- | --- | --- |
+| `whisper` | `gustaw_audio_service.worker.whisper:WhisperProvider` | GPU | none |
+| `parakeet` | `gustaw_audio_service.worker.parakeet:ParakeetProvider` | GPU, NPU | PARAKEET_WINDOW (30 s) |
 
 Default set of worker configurations:
 
@@ -500,19 +507,23 @@ The interface to one speech engine on one backend. The configuration gives the p
 
 | Function or property | In | Out |
 | --- | --- | --- |
+| backends | — | The backends that the engine can run on: items of BACKENDS |
+| chunk limit | — | The maximum chunk length in seconds that the engine accepts, or none for no limit |
 | capabilities | — | `language_detection`, `prompt`, `word_times` |
 | languages | The model folder | The language codes that the model accepts, or none for no limit |
 | load | The model folder, the backend, and the folder of the OpenVINO model cache or none | — |
 | transcribe | Audio (float32 PCM, 16 kHz, mono), the language or none, the prompt or none | A chunk result |
 
 - The capabilities do not depend on the load.
+- The backends and the chunk limit are facts of the provider class. The configuration reads them with no instance and no load (section 8.2).
+- The whisper provider runs on the GPU and has no chunk limit. The parakeet provider runs on the GPU and the NPU, with the chunk limit PARAKEET_WINDOW (30 s).
 - `languages` loads no model and imports no inference library. The whisper provider reads the keys of `lang_to_id` in `generation_config.json` of the model folder, e.g. `<|pl|>` for `pl`. Without this file or key, it gives the 100 language codes of Whisper large-v3.
 - The parakeet provider gives the fixed list of the 25 languages of Parakeet TDT 0.6b v3: `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv`, `uk`. A request language only labels the result.
 - An error of load is a failed load. An error of transcribe is a failed chunk.
 - With a cache folder, the provider gives it to OpenVINO as the property `CACHE_DIR`. The whisper provider puts it into the options of `WhisperPipeline`. The parakeet provider puts it into the compile configuration of each model.
 - With no cache folder, the provider gives no `CACHE_DIR` to OpenVINO. OpenVINO then compiles the model at each load.
 - A provider without the capability `prompt` ignores the prompt.
-- The registry gives the provider of each engine name. A configuration with an engine that has no provider stops the start of the service.
+- The section `engines` of the configuration file gives the provider of each engine name, as `<module>:<class>` (section 8.2). The registry imports the module and returns the class.
 
 A chunk result has these fields. All times are in seconds from the start of the chunk.
 
@@ -858,11 +869,13 @@ The service uses the first file of this list. The selected file replaces the def
 
 A key that is not known, a missing key or a value of the wrong type stops the service. These also stop the service:
 
+- an engine whose `provider` does not give a subclass of the engine provider interface that is not abstract;
 - a worker configuration with no `engine`, no `model` or no `backend`;
+- a worker configuration with an `engine` that is not a key of `engines`, or a `backend` that its engine provider does not support;
 - a combined configuration that does not name two worker configurations on different backends;
 - a combined configuration whose workers do not have exactly one model with the trait `no_hallucination`;
 - a model of a configuration with no `max_chunk_s`;
-- a model of a parakeet configuration with a `max_chunk_s` above PARAKEET_WINDOW (30 s);
+- a model of a worker configuration with a `max_chunk_s` above the chunk limit of its engine provider;
 - the key `runtime_layer_caching` on a combined configuration;
 - a configuration file with no worker configuration;
 - an alias with the ID of a configuration, an alias of an unknown configuration, or no alias `default`.
@@ -870,7 +883,8 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 | Key | Content |
 | --- | --- |
 | `server.host`, `server.port` | SERVICE_HOST, SERVICE_PORT |
-| `configurations.<id>` | A worker configuration: `engine`, `model` and `backend` (section 6.1.1), and `runtime_layer_caching` (optional): `true` or `false`, which replaces RUNTIME_LAYER_CACHING for this worker. A combined configuration: `combine`, a list of two IDs of worker configurations. |
+| `engines.<name>` | `provider`: the engine provider of the engine, as `<module>:<class>` (section 6.2.2). |
+| `configurations.<id>` | A worker configuration: `engine` (a key of `engines`), `model` and `backend` (section 6.1.1), and `runtime_layer_caching` (optional): `true` or `false`, which replaces RUNTIME_LAYER_CACHING for this worker. A combined configuration: `combine`, a list of two IDs of worker configurations. |
 | `aliases.<alias>` | The ID of a configuration. `default` is required. |
 | `models.<name>` | `repo`: the Hugging Face repository. `revision`: a full commit ID of 40 hex digits. `files` (optional): the list of files to download; without it, the download gets the full repository. `traits` (optional): a list of words; the code reads `no_hallucination`. `max_chunk_s`: the maximum chunk length. A model that no configuration uses needs no `traits` and no `max_chunk_s`. |
 | `models.silero-vad` | The model of the voice activity detector. The key is fixed and required. It has no `traits` and no `max_chunk_s`. |
@@ -1065,7 +1079,8 @@ The decisions are in [ADL.md](ADL.md). The ADRs are in [adr/](adr/).
 | GUARD_GAP | 1 | s | `combine.guard_gap_s` | Minimum time with no guard word in which a combined configuration removes the primary words |
 | CHUNK_TIMEOUT | 300 | s | `workers.chunk_timeout_s` | Maximum time of a worker for one chunk |
 | RUNTIME_LAYER_CACHING | true | — | `workers.runtime_layer_caching` | Use of the OpenVINO model cache (`CACHE_DIR`) by a worker. A worker configuration can replace it. |
-| PARAKEET_WINDOW | 30 | s | — | Static input length of the Parakeet encoder on each backend |
+| BACKENDS | `GPU`, `NPU` | — | — | Backends of the workers: the slots of the chunk scheduler, in the order that it fills them |
+| PARAKEET_WINDOW | 30 | s | — | Static input length of the Parakeet encoder on each backend, and the chunk limit of the parakeet provider |
 | PARAKEET_FRAME | 80 | ms | — | Audio of one encoder frame of Parakeet |
 | PARAKEET_MAX_SYMBOLS | 10 | tokens | — | Maximum number of tokens with no duration after each other in the Parakeet decode |
 | WORKER_STOP_GRACE | 5 | s | — | Time for a worker to end after `Shutdown`, and again after SIGTERM |

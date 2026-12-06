@@ -11,12 +11,14 @@ import numpy
 import pytest
 
 from data.make_parakeet_mel_reference import REFERENCE_FILE, reference_signal
-from gustaw_audio_service.shared import SAMPLE_RATE, Segment, Word
+from gustaw_audio_service.config import load_config
+from gustaw_audio_service.shared import BACKENDS, SAMPLE_RATE, Segment, Word
 from gustaw_audio_service.worker.parakeet import (
     ENCODER_FRAMES,
     ENCODER_SIZE,
     PARAKEET_LANGUAGES,
     PARAKEET_MAX_SYMBOLS,
+    PARAKEET_WINDOW_S,
     DecoderState,
     Encoded,
     FloatArray,
@@ -30,7 +32,6 @@ from gustaw_audio_service.worker.parakeet import (
     read_vocabulary,
 )
 from gustaw_audio_service.worker.parakeet_features import MEL_BANDS, Features, features, frame_count, reflect_pad
-from gustaw_audio_service.worker.registry import ENGINE_PROVIDERS, engine_factory
 
 # A small vocabulary: the blank is the last ID. "▁" marks a word start.
 VOCABULARY: list[str] = ["▁Dzień", "▁do", "bry", ",", "▁Gu", "staw", ".", "▁Tak", "?", "▁Nie", "!", "▁", "<blk>"]
@@ -300,9 +301,13 @@ def test_capabilities_and_languages_need_no_model(tmp_path: Path) -> None:
     assert len(PARAKEET_LANGUAGES) == 25
 
 
-def test_registry_has_parakeet() -> None:
-    assert engine_factory("parakeet") is ParakeetProvider
-    assert set(ENGINE_PROVIDERS) == {"whisper", "parakeet"}
+def test_the_provider_runs_on_each_backend_with_the_parakeet_window_as_chunk_limit() -> None:
+    assert ParakeetProvider.backends() == frozenset(BACKENDS)
+    assert ParakeetProvider.chunk_limit_s() == PARAKEET_WINDOW_S == 30.0
+
+
+def test_the_default_configuration_has_the_parakeet_provider() -> None:
+    assert load_config().engines["parakeet"].provider is ParakeetProvider
 
 
 def test_the_parakeet_module_does_not_import_openvino() -> None:

@@ -55,10 +55,7 @@ class Components:
 
 
 def default_components(config: Config, models_root: Path) -> Components:
-    """Return the components of the configuration with the models of models_root.
-
-    Raise UnknownEngineError for a configuration with an engine that has no provider.
-    """
+    """Return the components of the configuration with the models of models_root."""
     vad = OpenVinoVad(vad_model_path(config, models_root), config.split.vad_device)
     return Components(
         decoder=FfmpegDecoder(audio_dir(), config.decode.concurrency),

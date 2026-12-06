@@ -14,11 +14,6 @@ from gustaw_audio_service.main.errors import InvalidValueError, ModelNotFoundErr
 from gustaw_audio_service.main.worker_pool import WorkerPool
 from gustaw_audio_service.shared import Capabilities
 
-GPU: str = "GPU"
-NPU: str = "NPU"
-# The slots of the chunk scheduler, in the order that the scheduler fills them.
-BACKEND_ORDER: tuple[str, ...] = (GPU, NPU)
-
 
 class RequestClass(enum.Enum):
     """The class of a request. The field priority gives it."""

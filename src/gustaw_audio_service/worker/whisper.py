@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
-from gustaw_audio_service.shared import Audio, Capabilities, ChunkResult, Segment, Word, audio_duration, block_openvino_telemetry
+from gustaw_audio_service.shared import GPU, Audio, Capabilities, ChunkResult, Segment, Word, audio_duration, block_openvino_telemetry
 from gustaw_audio_service.worker.engine import EngineProvider
 
 # The OpenVINO property of the folder of the compile cache.
@@ -173,6 +173,15 @@ class WhisperProvider(EngineProvider):
     def __init__(self, pipeline: WhisperPipelineLike | None = None) -> None:
         """pipeline is a loaded pipeline, e.g. a test double. Without it, load makes one."""
         self._pipeline: WhisperPipelineLike | None = pipeline
+
+    @classmethod
+    def backends(cls) -> frozenset[str]:
+        return frozenset({GPU})
+
+    @classmethod
+    def chunk_limit_s(cls) -> float | None:
+        # The provider sets no limit: max_chunk_s of the model limits the chunks.
+        return None
 
     @property
     def capabilities(self) -> Capabilities:

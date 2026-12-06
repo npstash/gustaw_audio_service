@@ -17,7 +17,8 @@ import numpy
 import numpy.typing
 
 from gustaw_audio_service.shared import (
-    PARAKEET_WINDOW_S,
+    GPU,
+    NPU,
     SAMPLE_RATE,
     Audio,
     Capabilities,
@@ -30,6 +31,8 @@ from gustaw_audio_service.shared import (
 from gustaw_audio_service.worker.engine import EngineProvider
 from gustaw_audio_service.worker.parakeet_features import MEL_BANDS, Features, features, frame_count
 
+# PARAKEET_WINDOW: the static input length of the encoder, in seconds. It is the chunk limit of the provider.
+PARAKEET_WINDOW_S: float = 30.0
 # PARAKEET_FRAME: the audio of one encoder frame, in seconds.
 PARAKEET_FRAME_S: float = 0.08
 # PARAKEET_MAX_SYMBOLS: the maximum number of tokens after each other with no advance of the frame.
@@ -369,6 +372,14 @@ class ParakeetProvider(EngineProvider):
         """model and vocabulary are a loaded model and its vocabulary, e.g. test doubles. Without them, load reads them."""
         self._model: ParakeetModelLike | None = model
         self._vocabulary: Sequence[str] | None = vocabulary
+
+    @classmethod
+    def backends(cls) -> frozenset[str]:
+        return frozenset({GPU, NPU})
+
+    @classmethod
+    def chunk_limit_s(cls) -> float | None:
+        return PARAKEET_WINDOW_S
 
     @property
     def capabilities(self) -> Capabilities:

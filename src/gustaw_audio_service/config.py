@@ -16,7 +16,9 @@ from pathlib import Path
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from gustaw_audio_service.shared import PARAKEET_WINDOW_S
+from gustaw_audio_service.shared import BACKENDS
+from gustaw_audio_service.worker.engine import EngineProvider
+from gustaw_audio_service.worker.registry import ProviderError, load_provider
 
 PROJECT_DIR: Path = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH: Path = PROJECT_DIR / "config" / "config.yaml"
@@ -24,8 +26,6 @@ DEFAULT_CONFIG_PATH: Path = PROJECT_DIR / "config" / "config.yaml"
 CONFIG_FOLDER: str = "gustaw_audio_service"
 CONFIG_FILE: str = "config.yaml"
 
-ENGINES: frozenset[str] = frozenset({"whisper", "parakeet"})
-BACKENDS: frozenset[str] = frozenset({"GPU", "NPU"})
 # The alias that a request with no other choice uses. The configuration file must have it.
 DEFAULT_ALIAS: str = "default"
 # The trait of a model that writes no text in silence and no repetitions. The code reads it.
@@ -34,11 +34,6 @@ NO_HALLUCINATION: str = "no_hallucination"
 VAD_MODEL: str = "silero-vad"
 # The bytes of one MB of the configuration file.
 BYTES_PER_MB: int = 1024 * 1024
-# Each engine can run only on these backends.
-ENGINE_BACKENDS: Mapping[str, frozenset[str]] = {
-    "whisper": frozenset({"GPU"}),
-    "parakeet": frozenset({"GPU", "NPU"}),
-}
 
 _COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 
@@ -67,6 +62,14 @@ class ModelSource:
     files: tuple[str, ...] | None
     traits: tuple[str, ...] = ()
     max_chunk_s: float | None = None
+
+
+@dataclass(frozen=True)
+class EngineSource:
+    """An engine: its name in the configuration file and the class of its engine provider."""
+
+    name: str
+    provider: type[EngineProvider]
 
 
 @dataclass(frozen=True)
@@ -192,6 +195,8 @@ class PersonaDbConfig:
 @dataclass(frozen=True)
 class Config:
     server: ServerConfig
+    # Each engine name with its engine provider, in the order of the file.
+    engines: Mapping[str, EngineSource]
     configurations: Mapping[str, ConfigItem]
     # Each alias with the ID of its configuration, in the order of the file.
     aliases: Mapping[str, str]
@@ -314,16 +319,26 @@ def _model(name: str, section: _Section) -> ModelSource:
     return ModelSource(name=name, repo=repo, revision=revision, files=files, traits=traits, max_chunk_s=max_chunk_s)
 
 
-def _configuration(config_id: str, section: _Section) -> ConfigItem:
+def _engine(name: str, section: _Section) -> EngineSource:
+    reference = section.string("provider")
+    section.close()
+    try:
+        provider = load_provider(reference)
+    except ProviderError as error:
+        raise ConfigError(f"engines.{name}.provider: {error}") from error
+    return EngineSource(name=name, provider=provider)
+
+
+def _configuration(config_id: str, section: _Section, engines: Mapping[str, EngineSource]) -> ConfigItem:
     if section.has("combine"):
         return _combined(config_id, section)
-    engine = section.string("engine", ENGINES)
+    engine = section.string("engine", frozenset(engines))
     model = section.string("model")
-    backend = section.string("backend", BACKENDS)
+    backend = section.string("backend", frozenset(BACKENDS))
     caching = section.boolean("runtime_layer_caching") if section.has("runtime_layer_caching") else None
     section.close()
-    if backend not in ENGINE_BACKENDS[engine]:
-        raise ConfigError(f"configurations.{config_id}.backend: {engine} cannot run on {backend}")
+    if backend not in engines[engine].provider.backends():
+        raise ConfigError(f"configurations.{config_id}.backend: the engine {engine} cannot run on {backend}")
     return EngineConfig(id=config_id, engine=engine, model=model, backend=backend, runtime_layer_caching=caching)
 
 
@@ -357,18 +372,19 @@ def _check_combined(
         raise ConfigError(f"{key}: exactly one of the two models must have the trait {NO_HALLUCINATION}")
 
 
-def _check_model(item: EngineConfig, models: Mapping[str, ModelSource]) -> None:
+def _check_model(item: EngineConfig, models: Mapping[str, ModelSource], engines: Mapping[str, EngineSource]) -> None:
     """Raise ConfigError if the model of the configuration is not valid for it."""
     model = models.get(item.model)
     if model is None:
         raise ConfigError(f"configurations.{item.id}.model: {item.model!r} is not a key of models")
     if model.max_chunk_s is None:
         raise ConfigError(f"models.{item.model}: a model of a configuration needs max_chunk_s")
-    # The parakeet encoder has a static input of PARAKEET_WINDOW_S. A longer chunk cannot run.
-    if item.engine == "parakeet" and model.max_chunk_s > PARAKEET_WINDOW_S:
+    # The engine provider can limit the chunk length, e.g. by a static input of its model.
+    limit = engines[item.engine].provider.chunk_limit_s()
+    if limit is not None and model.max_chunk_s > limit:
         raise ConfigError(
             f"models.{item.model}.max_chunk_s: {model.max_chunk_s:g} is more than the "
-            f"parakeet window of {PARAKEET_WINDOW_S:g} s"
+            f"chunk limit of {limit:g} s of the engine {item.engine}"
         )
 
 
@@ -400,9 +416,13 @@ def parse_config(data: object) -> Config:
     if VAD_MODEL not in models:
         raise ConfigError(f"models.{VAD_MODEL}: missing (the voice activity detector)")
 
+    engines_section = root.section("engines")
+    engines = {name: _engine(name, engines_section.section(name)) for name in engines_section.keys()}
+    engines_section.close()
+
     configurations_section = root.section("configurations")
     configurations = {
-        config_id: _configuration(config_id, configurations_section.section(config_id))
+        config_id: _configuration(config_id, configurations_section.section(config_id), engines)
         for config_id in configurations_section.keys()
     }
     configurations_section.close()
@@ -410,7 +430,7 @@ def parse_config(data: object) -> Config:
         raise ConfigError("configurations: expected at least one configuration")
     for item in configurations.values():
         if isinstance(item, EngineConfig):
-            _check_model(item, models)
+            _check_model(item, models, engines)
     if not any(isinstance(item, EngineConfig) for item in configurations.values()):
         raise ConfigError("configurations: expected at least one worker configuration")
     for item in configurations.values():
@@ -496,6 +516,7 @@ def parse_config(data: object) -> Config:
     root.close()
     return Config(
         server=server,
+        engines=engines,
         configurations=configurations,
         aliases=aliases,
         models=models,
