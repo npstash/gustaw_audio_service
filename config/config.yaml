@@ -5,12 +5,19 @@ server:
   host: 127.0.0.1          # SERVICE_HOST
   port: 38445              # SERVICE_PORT
 
-# A configuration fixes some or all of the parts engine, model and backend. "model" is a key of
-# "models" and needs an engine. A configuration that fixes all three parts is a worker: one
-# worker process. A configuration with an open part has no worker: a request with its ID uses
-# one of the workers that match its fixed parts (sdd/DESIGN.md, section 6.1.2).
+# Each engine name with its engine provider: "<module>:<class>" of a subclass of EngineProvider.
+# The provider gives the backends of the engine and its chunk limit (sdd/DESIGN.md, section 6.2.2).
+engines:
+  whisper:
+    provider: gustaw_audio_service.worker.whisper:WhisperProvider
+  parakeet:
+    provider: gustaw_audio_service.worker.parakeet:ParakeetProvider
+
+# A worker configuration has the engine, the model and the backend of one worker process.
+# "engine" is a key of "engines".
+# A combined configuration has only "combine".
+# "model" is a key of "models" (sdd/DESIGN.md, section 6.1.1).
 # A worker can replace workers.runtime_layer_caching with its own "runtime_layer_caching".
-# The IDs auto and default are reserved.
 configurations:
   whisper-turbo-gpu:
     engine: whisper
@@ -30,31 +37,32 @@ configurations:
     engine: parakeet
     model: parakeet-tdt-0.6b-v3
     backend: NPU
-  # Open parts: the request uses whisper-turbo-gpu or whisper-large-v3-gpu.
-  whisper:
-    engine: whisper
-  # Open backend: the request uses parakeet-gpu or parakeet-npu.
-  parakeet:
-    engine: parakeet
-    model: parakeet-tdt-0.6b-v3
+  # A combined configuration names two worker configurations on different backends. The worker
+  # whose model has the trait no_hallucination is the guard; the other one is the primary.
+  whisper-turbo-parakeet-combo:
+    combine: [whisper-turbo-gpu, parakeet-npu]
+
+# Each alias is a name of a configuration. The alias default is required.
+aliases:
+  whisper: whisper-turbo-gpu
+  parakeet: parakeet-gpu
+  default: whisper-turbo-gpu
 
 # The Hugging Face repository and the revision (a full commit ID) of each model.
 # "files" limits the download to these files. Without "files", the download gets the full repository.
-# A model of a configuration also has "traits" (the words of the preference labels) and
-# "max_chunk_s" (the maximum chunk length in seconds, with the overlap).
+# A model of a configuration also has "max_chunk_s" (the maximum chunk length in seconds, with
+# the overlap). It must not be more than the chunk limit of the engine provider of the configuration.
+# "traits" is optional: the code reads the trait no_hallucination.
 models:
   whisper-large-v3-turbo:
     repo: OpenVINO/whisper-large-v3-turbo-fp16-ov
     revision: 0250c28d68c7c10d6b5cb39707e876c0c66ab6f8
-    traits: [fast]
     max_chunk_s: 30
   whisper-large-v3:
     repo: OpenVINO/whisper-large-v3-fp16-ov
     revision: 220761e60602a5ca694c409d5f424563b75d6820
-    traits: [accurate]
     max_chunk_s: 30
   # Parakeet TDT 0.6b v3 as fp32 ONNX. OpenVINO reads the ONNX files at the load.
-  # max_chunk_s of a parakeet model must not be more than PARAKEET_WINDOW (30 s).
   parakeet-tdt-0.6b-v3:
     repo: istupakov/parakeet-tdt-0.6b-v3-onnx
     revision: 8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce
@@ -64,9 +72,9 @@ models:
       - decoder_joint-model.onnx
       - vocab.txt
       - config.json
-    traits: [fast, no_hallucination]
+    traits: [no_hallucination]
     max_chunk_s: 30
-  # The voice activity detector: Silero VAD v6.2 in the if-less ONNX format (opset 18). The key is fixed.
+  # The voice activity detector of split.vad_model: Silero VAD v6.2 in the if-less ONNX format (opset 18).
   # The file is the same as silero_vad_op18_ifless.onnx of the release v6.2.3 of snakers4/silero-vad.
   silero-vad:
     repo: istupakov/silero-vad-onnx
@@ -77,9 +85,6 @@ models:
 workers:
   chunk_timeout_s: 300     # CHUNK_TIMEOUT
   runtime_layer_caching: true  # RUNTIME_LAYER_CACHING
-
-selection:
-  default_config: whisper  # DEFAULT_CONFIG
 
 requests:
   limit: 8                 # REQUEST_LIMIT
@@ -99,9 +104,20 @@ split:
   overlap_s: 4             # OVERLAP
   min_silence_s: 0.3       # MIN_SILENCE
   vad_device: CPU          # VAD_DEVICE
+  vad_model: silero-vad    # VAD_MODEL: a key of models
 
 merge:
   min_match_words: 2       # MERGE_MIN_MATCH_WORDS
+
+preprocess:
+  margin_s: 0.2            # PREPROCESS_MARGIN
+
+repetition:
+  words: 6                 # REPEAT_WORDS
+  max: 3                   # REPEAT_MAX
+
+combine:
+  guard_gap_s: 1           # GUARD_GAP
 
 jobs:
   result_ttl_s: 3600       # JOB_RESULT_TTL

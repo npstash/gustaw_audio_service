@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy
 import pytest
 
-from gustaw_audio_service.shared import SAMPLE_RATE, Segment, Word
-from gustaw_audio_service.worker.registry import ENGINE_PROVIDERS, engine_factory
+from gustaw_audio_service.config import load_config
+from gustaw_audio_service.shared import GPU, SAMPLE_RATE, Segment, Word
 from gustaw_audio_service.worker.whisper import (
     GENERATION_CONFIG_FILE,
     WHISPER_LANGUAGES,
@@ -129,14 +129,19 @@ def test_transcribe_before_load_raises() -> None:
         WhisperProvider().transcribe(numpy.zeros(10, dtype=numpy.float32), None, None)
 
 
-def test_registry_has_whisper() -> None:
-    assert engine_factory("whisper") is WhisperProvider
-    assert set(ENGINE_PROVIDERS) == {"whisper", "parakeet"}
+def test_the_provider_runs_only_on_the_gpu_with_no_chunk_limit() -> None:
+    assert WhisperProvider.backends() == frozenset({GPU})
+    assert WhisperProvider.chunk_limit_s() is None
+
+
+def test_the_default_configuration_has_the_whisper_provider() -> None:
+    assert load_config().engines["whisper"].provider is WhisperProvider
 
 
 def test_the_main_process_modules_do_not_import_openvino() -> None:
     code = (
-        "import pathlib, sys, gustaw_audio_service.main.server, gustaw_audio_service.worker.registry; "
+        "import pathlib, sys, gustaw_audio_service.main.server, gustaw_audio_service.config; "
+        "gustaw_audio_service.config.load_config(); "
         "from gustaw_audio_service.worker.whisper import WhisperProvider; "
         "WhisperProvider().languages(pathlib.Path('.')); "
         "print(sorted(name for name in sys.modules if name.startswith('openvino')))"

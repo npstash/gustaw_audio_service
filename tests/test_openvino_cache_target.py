@@ -19,14 +19,14 @@ from gustaw_audio_service.config import Config, load_config
 from gustaw_audio_service.download import is_present, model_dir, models_dir
 from gustaw_audio_service.shared import SAMPLE_RATE, Audio
 from gustaw_audio_service.worker.process import NEO_CACHE_ENV, prepare_caches
-from gustaw_audio_service.worker.registry import engine_factory
+from gustaw_audio_service.worker.engine import EngineProvider
 
 # A Polish sample of FLEURS (tests/data/README.md).
 POLISH_SAMPLE: Path = Path(__file__).parent / "data" / "fleurs_pl_1.wav"
 # The worker configurations of the default configuration file with the OpenVINO model cache on.
 _CONFIG: Config = load_config()
 CACHED_WORKERS: list[str] = [
-    item.id for item in _CONFIG.configurations.values() if item.is_worker and _CONFIG.workers.caching(item)
+    item.id for item in _CONFIG.worker_configurations.values() if _CONFIG.workers.caching(item)
 ]
 
 
@@ -38,23 +38,23 @@ def _read_wav(path: Path) -> Audio:
     return (numpy.frombuffer(data, dtype=numpy.int16).astype(numpy.float32) / 32768.0).astype(numpy.float32)
 
 
-def _transcribe(engine: str, model_folder: Path, backend: str, cache_dir: Path, openvino_cache: Path) -> str:
+def _transcribe(provider_class: type[EngineProvider], model_folder: Path, backend: str, cache_dir: Path, openvino_cache: Path) -> str:
     """Run in a new process: load the model with openvino_cache as CACHE_DIR and transcribe the sample.
 
     NEO_CACHE_DIR is the GPU compiler cache of cache_dir, also if the environment has another value.
     """
     os.environ.pop(NEO_CACHE_ENV, None)
     prepare_caches(cache_dir, runtime_layer_caching=False)
-    provider = engine_factory(engine)()
+    provider = provider_class()
     provider.load(model_folder, backend, openvino_cache)
     return provider.transcribe(_read_wav(POLISH_SAMPLE), None, None).text
 
 
-def _in_new_process(engine: str, model_folder: Path, backend: str, cache_dir: Path, openvino_cache: Path) -> str:
+def _in_new_process(provider_class: type[EngineProvider], model_folder: Path, backend: str, cache_dir: Path, openvino_cache: Path) -> str:
     """Run _transcribe in a new process of the spawn start method and return the text."""
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(max_workers=1, mp_context=context) as executor:
-        return executor.submit(_transcribe, engine, model_folder, backend, cache_dir, openvino_cache).result()
+        return executor.submit(_transcribe, provider_class, model_folder, backend, cache_dir, openvino_cache).result()
 
 
 @pytest.mark.target
@@ -63,8 +63,7 @@ def _in_new_process(engine: str, model_folder: Path, backend: str, cache_dir: Pa
 def test_a_new_process_gives_the_same_text_from_the_openvino_model_cache(
     configuration_id: str, fresh_cache_dir: Path
 ) -> None:
-    configuration = _CONFIG.configurations[configuration_id]
-    assert configuration.engine is not None and configuration.model is not None and configuration.backend is not None
+    configuration = _CONFIG.worker_configurations[configuration_id]
     root = models_dir()
     model = _CONFIG.models[configuration.model]
     assert is_present(root, model), f"{model.name} is not in {root}: run ./run.sh download"
@@ -72,8 +71,9 @@ def test_a_new_process_gives_the_same_text_from_the_openvino_model_cache(
     # A fresh OpenVINO model cache. The fixture deletes it after the test: the blobs are up to about 3 GB.
     openvino_cache = fresh_cache_dir / "openvino_cache"
     openvino_cache.mkdir()
-    first = _in_new_process(configuration.engine, folder, configuration.backend, fresh_cache_dir, openvino_cache)
+    provider_class = _CONFIG.engines[configuration.engine].provider
+    first = _in_new_process(provider_class, folder, configuration.backend, fresh_cache_dir, openvino_cache)
     assert any(openvino_cache.iterdir()), "the first process wrote no blob into the OpenVINO model cache"
-    second = _in_new_process(configuration.engine, folder, configuration.backend, fresh_cache_dir, openvino_cache)
+    second = _in_new_process(provider_class, folder, configuration.backend, fresh_cache_dir, openvino_cache)
     assert first.strip(), "the process that compiled the model gave no text"
     assert second == first

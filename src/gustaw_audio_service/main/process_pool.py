@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import multiprocessing
-from collections.abc import Coroutine, Mapping, Sequence
+from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass, field
 from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnProcess
@@ -28,7 +28,6 @@ from gustaw_audio_service.shared import (
     WorkerPoolStoppedError,
     check_audio,
 )
-from gustaw_audio_service.worker.engine import EngineFactory
 from gustaw_audio_service.worker.messages import (
     ChunkDone,
     ChunkError,
@@ -43,37 +42,28 @@ from gustaw_audio_service.worker.messages import (
     from_worker,
 )
 from gustaw_audio_service.worker.process import WorkerSpec, worker_main
-from gustaw_audio_service.worker.registry import ENGINE_PROVIDERS, engine_factory
 
-# A chunk runs at most this number of times: the first run and one retry on a new worker.
+# CHUNK_ATTEMPTS: a chunk runs at most this number of times: the first run and one retry on a new worker.
 CHUNK_ATTEMPTS: int = 2
 # WORKER_STOP_GRACE (DESIGN, section 12): the time for a worker to end after Shutdown, then after SIGTERM.
 WORKER_STOP_GRACE_S: float = 5.0
 
 
-def worker_specs(
-    config: Config,
-    models_root: Path,
-    cache_root: Path | None = None,
-    registry: Mapping[str, EngineFactory] = ENGINE_PROVIDERS,
-) -> list[WorkerSpec]:
+def worker_specs(config: Config, models_root: Path, cache_root: Path | None = None) -> list[WorkerSpec]:
     """Return one worker for each worker configuration, in the order of the configuration file.
 
     cache_root is the cache folder of the service for the compile caches. The default is the
-    parent folder of models_root. Each worker gets RUNTIME_LAYER_CACHING of its configuration.
-    Raise UnknownEngineError for an engine with no provider.
+    parent folder of models_root. Each worker gets the engine provider of its engine and
+    RUNTIME_LAYER_CACHING of its configuration.
     """
     cache_dir = models_root.parent if cache_root is None else cache_root
     specs: list[WorkerSpec] = []
-    for item in config.configurations.values():
-        # A configuration with an open part has no worker.
-        if item.engine is None or item.model is None or item.backend is None:
-            continue
+    for item in config.worker_configurations.values():
         specs.append(
             WorkerSpec(
                 configuration_id=item.id,
                 engine=item.engine,
-                factory=engine_factory(item.engine, registry),
+                factory=config.engines[item.engine].provider,
                 model_dir=model_dir(models_root, config.models[item.model]),
                 backend=item.backend,
                 cache_dir=cache_dir,

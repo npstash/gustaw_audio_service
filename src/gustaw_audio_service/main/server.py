@@ -26,6 +26,7 @@ from gustaw_audio_service.main.openvino_vad import OpenVinoVad, vad_model_path
 from gustaw_audio_service.main.process_pool import ProcessWorkerPool, worker_specs
 from gustaw_audio_service.main.service import ScheduledTranscriptionService
 from gustaw_audio_service.main.splitter import Splitter, VadSplitter
+from gustaw_audio_service.main.vad import VoiceActivityDetector
 from gustaw_audio_service.main.worker_pool import WorkerPool
 from gustaw_audio_service.shared import WorkerLoadError
 
@@ -40,26 +41,28 @@ _log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Components:
-    """The parts of the service. load_vad loads the voice activity detector of the splitter; it blocks."""
+    """The parts of the service.
+
+    vad is the voice activity detector of the splitter and of the preprocessing. load_vad loads it; it blocks.
+    """
 
     decoder: Decoder
     splitter: Splitter
     merger: Merger
     pool: WorkerPool
+    vad: VoiceActivityDetector
     load_vad: Callable[[], None]
 
 
 def default_components(config: Config, models_root: Path) -> Components:
-    """Return the components of the configuration with the models of models_root.
-
-    Raise UnknownEngineError for a configuration with an engine that has no provider.
-    """
+    """Return the components of the configuration with the models of models_root."""
     vad = OpenVinoVad(vad_model_path(config, models_root), config.split.vad_device)
     return Components(
         decoder=FfmpegDecoder(audio_dir(), config.decode.concurrency),
         splitter=VadSplitter(vad, config.split.overlap_s, config.split.min_silence_s),
         merger=OverlapMerger(config.merge.min_match_words),
         pool=ProcessWorkerPool(worker_specs(config, models_root), config.workers.chunk_timeout_s),
+        vad=vad,
         load_vad=vad.load,
     )
 
@@ -103,7 +106,7 @@ async def serve(
             _log.info("stopped before the start of the server")
             return EXIT_OK
         service = ScheduledTranscriptionService.from_config(
-            config, components.decoder, components.splitter, components.merger, pool
+            config, components.decoder, components.splitter, components.merger, pool, components.vad
         )
         api = Api(config, service, pool, MemoryJobStore(config.jobs.result_ttl_s))
         runner = web.AppRunner(

@@ -22,7 +22,6 @@ from gustaw_audio_service.download import (
     models_dir,
 )
 from gustaw_audio_service.main.server import default_components, run
-from gustaw_audio_service.worker.registry import UnknownEngineError
 
 EXIT_OK: int = 0
 EXIT_FAILURE: int = 1
@@ -46,12 +45,7 @@ def _download(config_path: Path, snapshot: SnapshotFunction) -> Config | None:
 
 
 def _serve(config: Config) -> int:
-    try:
-        components = default_components(config, models_dir())
-    except UnknownEngineError as error:
-        print(f"error: {error}", file=sys.stderr)
-        return EXIT_FAILURE
-    return run(config, components)
+    return run(config, default_components(config, models_dir()))
 
 
 def main(argv: Sequence[str] | None = None, snapshot: SnapshotFunction = hugging_face_snapshot) -> int:

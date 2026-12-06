@@ -16,12 +16,17 @@ from gustaw_audio_service.main.responses import ResponseFormat, SpeakersMode
 from gustaw_audio_service.main.transcription import TranscriptionForm
 
 FILE_FIELD: str = "file"
-TEXT_FIELDS: frozenset[str] = frozenset({"model", "language", "prompt", "response_format", "preferences", "speakers"})
+TEXT_FIELDS: frozenset[str] = frozenset(
+    {"model", "language", "prompt", "response_format", "speakers", "priority", "audio_preprocessing"}
+)
+# The values of a boolean field.
+TRUE: str = "true"
+FALSE: str = "false"
 # The maximum size of one text field, in bytes.
 MAX_FIELD_BYTES: int = 64 * 1024
 # The size of the body above the upload limit for the text fields, the unknown fields and the part headers.
 FORM_OVERHEAD_BYTES: int = 1024 * 1024
-# The size of one read of a part.
+# FORM_READ_CHUNK: the size of one read of a part.
 READ_CHUNK_BYTES: int = 64 * 1024
 MULTIPART_TYPE: str = "multipart/form-data"
 
@@ -54,11 +59,24 @@ def _optional(fields: Mapping[str, str], name: str) -> str | None:
     return value.strip()
 
 
+def _boolean(fields: Mapping[str, str], name: str, default: bool) -> bool:
+    """Return the value of a boolean field: TRUE or FALSE, else default for a missing or empty field.
+
+    Raise InvalidValueError for another value.
+    """
+    value = _optional(fields, name)
+    if value is None:
+        return default
+    if value not in (TRUE, FALSE):
+        raise InvalidValueError(f"the field {name} must be {TRUE} or {FALSE}, not {value!r}", name)
+    return value == TRUE
+
+
 def parse_fields(fields: Mapping[str, str], upload: bytes | None) -> ApiForm:
     """Check the text fields and the upload. Raise InvalidValueError for a missing or bad field.
 
     The value of model goes unchanged to the selection. An empty or missing language, prompt,
-    response_format or speakers counts as not given. The language goes in lowercase.
+    response_format, speakers, priority or audio_preprocessing counts as not given. The language goes in lowercase.
     """
     if upload is None:
         raise InvalidValueError("the field file is missing", FILE_FIELD)
@@ -79,12 +97,15 @@ def parse_fields(fields: Mapping[str, str], upload: bytes | None) -> ApiForm:
     except ValueError:
         allowed = ", ".join(item.value for item in SpeakersMode)
         raise InvalidValueError(f"the speakers value {speakers_value!r} is not known; allowed: {allowed}", "speakers") from None
+    priority = _boolean(fields, "priority", True)
+    audio_preprocessing = _boolean(fields, "audio_preprocessing", True)
     language = _optional(fields, "language")
     form = TranscriptionForm(
         model=model.strip(),
-        preferences=fields.get("preferences"),
         language=language.lower() if language is not None else None,
         prompt=_optional(fields, "prompt"),
+        priority=priority,
+        audio_preprocessing=audio_preprocessing,
     )
     return ApiForm(upload=upload, form=form, response_format=response_format, speakers=speakers)
 

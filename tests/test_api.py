@@ -16,22 +16,24 @@ import pytest
 from aiohttp import test_utils, web
 
 from fake_pipeline import BAD, CHUNK_SAMPLES, FakeClock, FakeDecoder, FakeSplitter, chunk_tag, upload
+from fake_vad import FakeVad
 from fake_worker_pool import FakeCall, FakeWorkerPool
-from gustaw_audio_service.config import BYTES_PER_MB, Config, DecodeConfig, RequestsConfig, SelectionConfig, load_config
+from gustaw_audio_service.config import BYTES_PER_MB, Config, DecodeConfig, RequestsConfig, load_config
 from gustaw_audio_service.main.api import Api
 from gustaw_audio_service.main.jobs import MemoryJobStore
 from gustaw_audio_service.main.merger import OverlapMerger
+from gustaw_audio_service.main.selection import RequestClass
 from gustaw_audio_service.main.service import ScheduledTranscriptionService
 from gustaw_audio_service.shared import ChunkFailedError, FailureReason, WorkerPoolStoppedError
 from test_selection import (
+    ALIASES,
+    COMBO,
     CONFIGURATIONS,
-    DEFAULT_CONFIG,
-    LARGE,
+    A2_GPU,
     MODELS,
-    PARAKEET_GPU,
-    PARAKEET_MAX_CHUNK_S,
-    PARAKEET_NPU,
-    TURBO,
+    B_MAX_CHUNK_S,
+    B_NPU,
+    A_GPU,
     fake_pool,
 )
 
@@ -52,8 +54,8 @@ def _config(limit: int, non_priority_limit: int, max_memory_bytes: int) -> Confi
     return dataclasses.replace(
         base,
         configurations=CONFIGURATIONS,
+        aliases=ALIASES,
         models=MODELS,
-        selection=SelectionConfig(default_config=DEFAULT_CONFIG),
         decode=DecodeConfig(concurrency=1, max_upload_mb=MAX_UPLOAD_MB),
         requests=RequestsConfig(
             limit=limit,
@@ -149,7 +151,7 @@ def _run(
         decoder = FakeDecoder(folder)
         clock = FakeClock()
         service = ScheduledTranscriptionService.from_config(
-            config, decoder, FakeSplitter(), OverlapMerger(config.merge.min_match_words), pool, clock
+            config, decoder, FakeSplitter(vad=FakeVad()), OverlapMerger(config.merge.min_match_words), pool, FakeVad(), clock
         )
         jobs = MemoryJobStore(TTL_S, clock, lambda: WALL_TIME)
         api = Api(config, service, pool, jobs, created=CREATED)
@@ -178,23 +180,29 @@ async def _error(response: aiohttp.ClientResponse, status: int, error_type: str,
 type ErrorCase = tuple[Fields, bytes | None, int, str, str | None]
 
 INVALID_CASES: dict[str, ErrorCase] = {
-    "no file": ({"model": TURBO}, None, 400, "invalid_value", "file"),
+    "no file": ({"model": A_GPU}, None, 400, "invalid_value", "file"),
     "no model": ({}, upload(1), 400, "invalid_value", "model"),
     "empty model": ({"model": " "}, upload(1), 400, "invalid_value", "model"),
-    "response_format text": ({"model": TURBO, "response_format": "text"}, upload(1), 400, "invalid_value", "response_format"),
-    "speakers unknown": ({"model": TURBO, "speakers": "all"}, upload(1), 400, "invalid_value", "speakers"),
-    "unknown label": ({"model": "auto", "preferences": "speed"}, upload(1), 400, "invalid_value", "preferences"),
-    "empty label": ({"model": "auto", "preferences": "priority,,fast"}, upload(1), 400, "invalid_value", "preferences"),
-    "old label performance": ({"model": "auto", "preferences": "performance"}, upload(1), 400, "invalid_value", "preferences"),
-    "old label quality": ({"model": TURBO, "preferences": "quality"}, upload(1), 400, "invalid_value", "preferences"),
-    "unknown language": ({"model": TURBO, "language": "xx"}, upload(1), 400, "invalid_value", "language"),
-    "language of no candidate": ({"model": "parakeet", "language": "ja"}, upload(1), 400, "invalid_value", "language"),
-    "prompt over MAX_FIELD": ({"model": TURBO, "prompt": "x" * (64 * 1024 + 1)}, upload(1), 400, "invalid_value", "prompt"),
-    "unknown model": ({"model": "whisper-tiny"}, upload(1), 404, "model_not_found", "model"),
-    "unknown model and label": ({"model": "whisper-tiny", "preferences": "speed"}, upload(1), 404, "model_not_found", "model"),
-    "empty model and unknown label": ({"model": " ", "preferences": "speed"}, upload(1), 400, "invalid_value", "model"),
-    "decode failed": ({"model": TURBO}, BAD, 400, "decode_failed", "file"),
-    "too large": ({"model": TURBO}, b"1 1" + b" " * 2046, 413, "upload_too_large", "file"),
+    "response_format text": ({"model": A_GPU, "response_format": "text"}, upload(1), 400, "invalid_value", "response_format"),
+    "speakers unknown": ({"model": A_GPU, "speakers": "all"}, upload(1), 400, "invalid_value", "speakers"),
+    "priority not a boolean": ({"model": A_GPU, "priority": "yes"}, upload(1), 400, "invalid_value", "priority"),
+    "priority in upper case": ({"model": A_GPU, "priority": "TRUE"}, upload(1), 400, "invalid_value", "priority"),
+    "audio_preprocessing not a boolean": (
+        {"model": A_GPU, "audio_preprocessing": "no"},
+        upload(1),
+        400,
+        "invalid_value",
+        "audio_preprocessing",
+    ),
+    "unknown language": ({"model": A_GPU, "language": "xx"}, upload(1), 400, "invalid_value", "language"),
+    "language of the alias b": ({"model": "b", "language": "ja"}, upload(1), 400, "invalid_value", "language"),
+    "prompt over MAX_FIELD": ({"model": A_GPU, "prompt": "x" * (64 * 1024 + 1)}, upload(1), 400, "invalid_value", "prompt"),
+    "unknown model": ({"model": "a-tiny"}, upload(1), 404, "model_not_found", "model"),
+    "unknown model auto": ({"model": "auto"}, upload(1), 404, "model_not_found", "model"),
+    "unknown model and language": ({"model": "a-tiny", "language": "xx"}, upload(1), 404, "model_not_found", "model"),
+    "empty model and unknown language": ({"model": " ", "language": "xx"}, upload(1), 400, "invalid_value", "model"),
+    "decode failed": ({"model": A_GPU}, BAD, 400, "decode_failed", "file"),
+    "too large": ({"model": A_GPU}, b"1 1" + b" " * 2046, 413, "upload_too_large", "file"),
 }
 
 
@@ -220,13 +228,15 @@ def test_transcription_errors_give_the_error_form(tmp_path: Path, case: ErrorCas
 
 def test_transcription_returns_json_and_verbose_json(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        response = await harness.post("/v1/audio/transcriptions", {"model": "auto"}, upload(1, 2))
+        response = await harness.post("/v1/audio/transcriptions", {"model": "default"}, upload(1, 2))
         assert response.status == 200
         assert await response.json() == {"text": "c100 c101"}
+        assert harness.pool.calls[0].configuration_id == A_GPU
         fields = {
-            "model": LARGE,
-            # The only candidate stays; the label gives the class priority.
-            "preferences": "priority",
+            "model": A2_GPU,
+            "priority": " true ",
+            # A field that is not in the form table has no effect, e.g. preferences.
+            "preferences": "speed,,background",
             "response_format": "verbose_json",
             "language": " PL ",
             "prompt": "Gustaw",
@@ -244,7 +254,7 @@ def test_transcription_returns_json_and_verbose_json(tmp_path: Path) -> None:
                 {"start": 0.0, "end": 0.01, "text": "c200", "language": "pl"},
                 {"start": 0.01, "end": 0.02, "text": "c201", "language": "pl"},
             ],
-            "model": [LARGE],
+            "model": [A2_GPU],
             "warnings": [],
         }
         assert [(call.language, call.prompt) for call in harness.pool.calls[2:]] == [("pl", "Gustaw")] * 2
@@ -252,14 +262,50 @@ def test_transcription_returns_json_and_verbose_json(tmp_path: Path) -> None:
     _run(tmp_path, body, auto_complete=True)
 
 
+def test_the_fields_priority_and_audio_preprocessing_reach_the_request(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        cases: tuple[tuple[int, Fields, RequestClass], ...] = (
+            (1, {"model": A_GPU, "priority": "false"}, RequestClass.NORMAL),
+            (2, {"model": A_GPU, "priority": "true"}, RequestClass.PRIORITY),
+            (3, {"model": A_GPU}, RequestClass.PRIORITY),
+            (4, {"model": A_GPU, "priority": ""}, RequestClass.PRIORITY),
+        )
+        for tag, fields, _ in cases:
+            # The decode waits: each request stays in the request list.
+            harness.decoder.gates.close(tag)
+            response = await harness.post("/v1/audio/jobs", fields, upload(tag))
+            assert response.status == 202
+        assert [request.request_class for request in harness.service.requests.requests] == [item[2] for item in cases]
+        # audio_preprocessing is true by default.
+        assert [request.audio_preprocessing for request in harness.service.requests.requests] == [True] * 4
+        harness.decoder.gates.close(5)
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU, "audio_preprocessing": "false"}, upload(5))
+        assert response.status == 202
+        assert harness.service.requests.requests[-1].audio_preprocessing is False
+
+    _run(tmp_path, body)
+
+
+def test_a_combined_result_lists_the_primary_then_the_guard(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        fields = {"model": COMBO, "response_format": "verbose_json"}
+        response = await harness.post("/v1/audio/transcriptions", fields, upload(1, 1))
+        assert response.status == 200
+        result = await response.json()
+        assert (result["text"], result["model"]) == ("c100", [A_GPU, B_NPU])
+        assert sorted(call.configuration_id for call in harness.pool.calls) == sorted([A_GPU, B_NPU])
+
+    _run(tmp_path, body, auto_complete=True)
+
+
 def test_a_body_that_is_not_a_multipart_form_gives_400(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        response = await harness.client.post("/v1/audio/transcriptions", json={"model": TURBO})
+        response = await harness.client.post("/v1/audio/transcriptions", json={"model": A_GPU})
         await _error(response, 400, "invalid_request_error", "invalid_value", None)
         form = aiohttp.FormData()
         form.add_field("file", upload(1), filename="a.wav")
-        form.add_field("model", TURBO)
-        form.add_field("model", LARGE)
+        form.add_field("model", A_GPU)
+        form.add_field("model", A2_GPU)
         response = await harness.client.post("/v1/audio/transcriptions", data=form)
         await _error(response, 400, "invalid_request_error", "invalid_value", "model")
 
@@ -275,7 +321,7 @@ def test_a_body_over_the_limit_gives_413_before_the_read(tmp_path: Path) -> None
         )
         await _error(response, 413, "invalid_request_error", "upload_too_large", "file")
         # An upload of exactly MAX_UPLOAD passes the limit: the fake decoder then rejects it.
-        response = await harness.post("/v1/audio/transcriptions", {"model": TURBO}, BAD + b" " * (2048 - len(BAD)))
+        response = await harness.post("/v1/audio/transcriptions", {"model": A_GPU}, BAD + b" " * (2048 - len(BAD)))
         await _error(response, 400, "invalid_request_error", "decode_failed", "file")
 
     _run(tmp_path, body, auto_complete=True)
@@ -284,10 +330,10 @@ def test_a_body_over_the_limit_gives_413_before_the_read(tmp_path: Path) -> None
 def test_a_full_request_list_gives_429_with_retry_after(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         harness.decoder.gates.close(1)
-        response = await harness.post("/v1/audio/jobs", {"model": TURBO}, upload(1))
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU}, upload(1))
         assert response.status == 202
         for path in ("/v1/audio/transcriptions", "/v1/audio/jobs"):
-            response = await harness.post(path, {"model": "auto"}, upload(2))
+            response = await harness.post(path, {"model": "default"}, upload(2))
             await _error(response, 429, "rate_limit_error", "request_list_full", None)
             assert response.headers["Retry-After"] == "5"
         harness.decoder.gates.open(1)
@@ -299,15 +345,15 @@ def test_a_full_request_list_gives_429_with_retry_after(tmp_path: Path) -> None:
 def test_audio_over_the_free_memory_gives_413_request_memory_exceeded(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         # The limit is 2 chunks of decoded audio of the fake decoder and the upload; the upload has 3 chunks.
-        response = await harness.post("/v1/audio/transcriptions", {"model": TURBO}, upload(1, 3))
+        response = await harness.post("/v1/audio/transcriptions", {"model": A_GPU}, upload(1, 3))
         await _error(response, 413, "invalid_request_error", "request_memory_exceeded", "file")
-        response = await harness.post("/v1/audio/jobs", {"model": TURBO}, upload(2, 3))
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU}, upload(2, 3))
         assert response.status == 202
         job_id = (await response.json())["id"]
         await settle()
         job = await (await harness.client.get(f"/v1/audio/jobs/{job_id}")).json()
         assert (job["status"], job["error"]["code"]) == ("failed", "request_memory_exceeded")
-        response = await harness.post("/v1/audio/transcriptions", {"model": TURBO}, upload(3, 2))
+        response = await harness.post("/v1/audio/transcriptions", {"model": A_GPU}, upload(3, 2))
         assert response.status == 200
 
     _run(tmp_path, body, auto_complete=True, max_memory_bytes=2 * CHUNK_SAMPLES * 4 + 64)
@@ -316,14 +362,14 @@ def test_audio_over_the_free_memory_gives_413_request_memory_exceeded(tmp_path: 
 @pytest.mark.parametrize(
     ("error", "code"),
     [
-        (ChunkFailedError(TURBO, FailureReason.TIMEOUT, "fake", 2), "chunk_failed"),
+        (ChunkFailedError(A_GPU, FailureReason.TIMEOUT, "fake", 2), "chunk_failed"),
         (WorkerPoolStoppedError(), "internal_error"),
     ],
     ids=["chunk_failed", "internal_error"],
 )
 def test_a_failed_request_gives_500(tmp_path: Path, error: Exception, code: str) -> None:
     async def body(harness: Harness) -> None:
-        task = asyncio.create_task(harness.post("/v1/audio/transcriptions", {"model": TURBO}, upload(1)))
+        task = asyncio.create_task(harness.post("/v1/audio/transcriptions", {"model": A_GPU}, upload(1)))
         await _wait_for(lambda: bool(harness.pool.running()))
         harness.pool.fail(harness.call(1, 0), error)
         response = await task
@@ -339,7 +385,7 @@ async def _wait_for(condition: Callable[[], bool]) -> None:
 
 def test_a_client_that_closes_the_connection_cancels_the_request(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        task = asyncio.create_task(harness.post("/v1/audio/transcriptions", {"model": TURBO}, upload(1, 2)))
+        task = asyncio.create_task(harness.post("/v1/audio/transcriptions", {"model": A_GPU}, upload(1, 2)))
         await _wait_for(lambda: bool(harness.pool.running()))
         assert len(harness.service.requests) == 1
         task.cancel()
@@ -357,12 +403,12 @@ def test_a_client_that_closes_the_connection_cancels_the_request(tmp_path: Path)
 
 def test_a_waiting_request_gets_503_when_the_service_stops(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        task = asyncio.create_task(harness.post("/v1/audio/transcriptions", {"model": TURBO}, upload(1)))
+        task = asyncio.create_task(harness.post("/v1/audio/transcriptions", {"model": A_GPU}, upload(1)))
         await _wait_for(lambda: bool(harness.pool.running()))
         harness.api.close()
         response = await task
         await _error(response, 503, "server_error", "service_stopping", None)
-        response = await harness.post("/v1/audio/jobs", {"model": TURBO}, upload(2))
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU}, upload(2))
         await _error(response, 503, "server_error", "service_stopping", None)
         await _error(await harness.client.get("/v1/models"), 503, "server_error", "service_stopping", None)
         harness.pool.complete(harness.call(1, 0))
@@ -381,7 +427,7 @@ JOB_FIELDS: set[str] = {"id", "object", "status", "created_at", "chunks_done", "
 def test_job_lifecycle_and_ttl(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         harness.decoder.gates.close(1)
-        response = await harness.post("/v1/audio/jobs", {"model": TURBO, "response_format": "verbose_json"}, upload(1, 2))
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU, "response_format": "verbose_json"}, upload(1, 2))
         assert response.status == 202
         job = await response.json()
         assert _job_fields(job) == JOB_FIELDS
@@ -409,7 +455,7 @@ def test_job_lifecycle_and_ttl(tmp_path: Path) -> None:
         assert (state["status"], state["chunks_done"], state["error"]) == ("done", 2, None)
         result = state["result"]
         assert isinstance(result, dict)
-        assert (result["text"], result["model"]) == ("c100 c101", [TURBO])
+        assert (result["text"], result["model"]) == ("c100 c101", [A_GPU])
         # The job stays for JOB_RESULT_TTL after done.
         harness.clock.advance(TTL_S - 1)
         await settle()
@@ -424,7 +470,7 @@ def test_job_lifecycle_and_ttl(tmp_path: Path) -> None:
 
 def test_a_failed_job_has_the_error_and_stays_for_the_ttl(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        response = await harness.post("/v1/audio/jobs", {"model": TURBO}, BAD)
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU}, BAD)
         assert response.status == 202
         job_id = (await response.json())["id"]
         await settle()
@@ -433,7 +479,7 @@ def test_a_failed_job_has_the_error_and_stays_for_the_ttl(tmp_path: Path) -> Non
         assert (job["status"], job["result"], job["chunks_total"]) == ("failed", None, None)
         assert job["error"]["code"] == "decode_failed"
         assert set(job["error"]) == {"message", "type", "code", "param"}
-        response = await harness.post("/v1/audio/jobs", {"model": TURBO}, upload(2))
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU}, upload(2))
         stopped_id = (await response.json())["id"]
         await settle()
         harness.pool.fail(harness.call(2, 0), WorkerPoolStoppedError())
@@ -479,7 +525,7 @@ def test_unknown_jobs_give_404(tmp_path: Path) -> None:
 
 def test_delete_cancels_a_running_job_and_removes_a_done_job(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
-        response = await harness.post("/v1/audio/jobs", {"model": TURBO}, upload(1, 2))
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU}, upload(1, 2))
         job_id = (await response.json())["id"]
         await settle()
         call = harness.call(1, 0)
@@ -492,7 +538,7 @@ def test_delete_cancels_a_running_job_and_removes_a_done_job(tmp_path: Path) -> 
         harness.pool.complete(call)
         await settle()
         assert harness.pool.running() == []
-        response = await harness.post("/v1/audio/jobs", {"model": TURBO}, upload(2))
+        response = await harness.post("/v1/audio/jobs", {"model": A_GPU}, upload(2))
         done_id = (await response.json())["id"]
         await settle()
         await harness.complete(2, 0)
@@ -504,39 +550,37 @@ def test_delete_cancels_a_running_job_and_removes_a_done_job(tmp_path: Path) -> 
     _run(tmp_path, body)
 
 
-def test_models_lists_the_workers_the_open_configurations_auto_and_default(tmp_path: Path) -> None:
+def test_models_lists_the_configurations_then_the_aliases(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         response = await harness.client.get("/v1/models")
         assert response.status == 200
         models = await response.json()
         assert models["object"] == "list"
         entries = {entry["id"]: entry for entry in models["data"]}
-        assert list(entries) == [*CONFIGURATIONS, "auto", "default"]
+        assert list(entries) == [*CONFIGURATIONS, *ALIASES]
         common = {"object": "model", "created": CREATED, "owned_by": "gustaw_audio_service"}
-        assert entries[TURBO] == {
-            "id": TURBO,
+        assert entries[A_GPU] == {
+            "id": A_GPU,
             **common,
-            "engine": "whisper",
-            "model_name": "turbo",
+            "engine": "engine-a",
+            "model_name": "model-a",
             "backend": "GPU",
-            "traits": ["fast"],
+            "traits": [],
             "max_chunk_s": 30,
             "capabilities": ["language_detection", "prompt", "word_times"],
         }
-        assert entries[PARAKEET_NPU]["traits"] == ["fast", "no_hallucination"]
-        assert entries[PARAKEET_NPU]["max_chunk_s"] == PARAKEET_MAX_CHUNK_S
-        assert entries[PARAKEET_NPU]["capabilities"] == ["word_times"]
-        # A configuration with open parts has its fixed parts and its candidates.
-        assert entries["whisper"] == {"id": "whisper", **common, "engine": "whisper", "candidates": [TURBO, LARGE]}
-        assert entries["parakeet"] == {
-            "id": "parakeet",
+        assert entries[B_NPU]["traits"] == ["no_hallucination"]
+        assert entries[B_NPU]["max_chunk_s"] == B_MAX_CHUNK_S
+        assert entries[B_NPU]["capabilities"] == ["word_times"]
+        assert entries[COMBO] == {
+            "id": COMBO,
             **common,
-            "engine": "parakeet",
-            "model_name": "tdt",
-            "candidates": [PARAKEET_GPU, PARAKEET_NPU],
+            "primary": A_GPU,
+            "guard": B_NPU,
+            "max_chunk_s": B_MAX_CHUNK_S,
         }
-        assert entries["auto"] == {"id": "auto", **common, "candidates": [TURBO, LARGE, PARAKEET_GPU, PARAKEET_NPU]}
-        assert entries["default"] == {"id": "default", **common, "engine": "whisper", "candidates": [TURBO, LARGE]}
+        for alias, target in ALIASES.items():
+            assert entries[alias] == {"id": alias, **common, "alias_of": target}
 
     _run(tmp_path, body)
 

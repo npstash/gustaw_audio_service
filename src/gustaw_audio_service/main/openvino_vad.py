@@ -19,12 +19,12 @@ from typing import Protocol, runtime_checkable
 import numpy
 import numpy.typing
 
-from gustaw_audio_service.config import VAD_MODEL, Config
+from gustaw_audio_service.config import Config
 from gustaw_audio_service.download import model_dir
 from gustaw_audio_service.main.vad import CONTEXT_SAMPLES, FRAME_SAMPLES, Probabilities, VoiceActivityDetector, frame_count
 from gustaw_audio_service.shared import SAMPLE_RATE, Audio, block_openvino_telemetry, check_audio
 
-# The file of the model in the folder of the model silero-vad.
+# The file of the model in its folder: Silero VAD v6.2 in the if-less ONNX format (opset 18).
 VAD_MODEL_FILE: str = "silero_vad_op18_ifless.onnx"
 # The names of the ports of the model.
 INPUT_PORT: str = "input"
@@ -68,7 +68,7 @@ class CoreLike(Protocol):
 
 def vad_model_path(config: Config, models_root: Path) -> Path:
     """Return the path of the model file of the voice activity detector in the models folder."""
-    return model_dir(models_root, config.models[VAD_MODEL]) / VAD_MODEL_FILE
+    return model_dir(models_root, config.models[config.split.vad_model]) / VAD_MODEL_FILE
 
 
 class OpenVinoVad(VoiceActivityDetector):

@@ -1,30 +1,29 @@
 """The chunk scheduler: which request gets the next chunk on a free slot (DESIGN, section 6.1.3).
 
 The scheduler has one slot for the GPU and one for the NPU. Each slot runs one chunk. A request
-runs all its chunks on the slot of its worker, one chunk at a time. The rules in order:
-priority, grace, normal, background. The scheduler only selects. The service starts the chunk
-and tells the scheduler when it ends.
+runs all its chunks on the slots of its workers, one chunk at a time. A chunk of a combined
+request uses both slots, and starts only when both are free. The rules in order: priority,
+grace, normal. The scheduler only selects. The service starts the chunk and tells the
+scheduler when it ends.
 """
 from __future__ import annotations
 
 from gustaw_audio_service.main.clock import Clock
 from gustaw_audio_service.main.requests import Request, RequestList
-from gustaw_audio_service.main.selection import BACKEND_ORDER, GPU, RequestClass
-
-# The classes after the priority class, in the order of the rules.
-OTHER_CLASSES: tuple[RequestClass, ...] = (RequestClass.NORMAL, RequestClass.BACKGROUND)
+from gustaw_audio_service.main.selection import RequestClass
+from gustaw_audio_service.shared import BACKENDS, GPU
 
 
 class ChunkScheduler:
-    """The slots, the grace time and the requests that keep a slot. grace_s is PRIORITY_GRACE."""
+    """The slots, the grace time and the normal requests that keep a slot. grace_s is PRIORITY_GRACE."""
 
     def __init__(self, requests: RequestList, grace_s: float, clock: Clock) -> None:
         self._requests = requests
         self._grace_s = grace_s
         self._clock = clock
-        self._busy: dict[str, Request | None] = {backend: None for backend in BACKEND_ORDER}
-        # A normal or background request that started keeps its slot against the requests of its class.
-        self._holders: dict[tuple[str, RequestClass], Request] = {}
+        self._busy: dict[str, Request | None] = {backend: None for backend in BACKENDS}
+        # A normal request that started keeps its slots against the other normal requests.
+        self._holders: dict[str, Request] = {}
         # The chunks of priority requests that run, also of requests that ended.
         self._priority_running = 0
         self._grace_end: float | None = None
@@ -40,7 +39,10 @@ class ChunkScheduler:
         return max(0.0, self._grace_end - self._clock.now())
 
     def next_request(self, backend: str) -> Request | None:
-        """Return the request that gets the next chunk on the free slot of the backend, else None."""
+        """Return the request that gets the next chunk on the free slot of the backend, else None.
+
+        The chunk of the request uses each slot of request.selection.backends.
+        """
         if self._busy[backend] is not None:
             return None
         # Rule 1: each slot stays locked while a chunk of a priority request runs, also after its end.
@@ -51,42 +53,62 @@ class ChunkScheduler:
         for request in listed:
             if request.request_class is RequestClass.PRIORITY:
                 return request if self._can_start(request, backend) else None
-        # Rule 2: the grace time. The NPU stays in use.
-        if backend == GPU and self.grace_remaining() > 0:
-            return None
-        # Rules 3 and 4: a normal request before a background request, one chunk at a time.
-        for request_class in OTHER_CLASSES:
-            holder = self._holders.get((backend, request_class))
-            if holder is not None:
-                if self._can_start(holder, backend):
-                    return holder
-                continue
-            for request in listed:
-                if request.request_class is request_class and self._can_start(request, backend):
-                    return request
+        # Rule 3: a normal request that started keeps its slot against the other normal requests.
+        holder = self._holders.get(backend)
+        if holder is not None:
+            return holder if self._can_start_normal(holder, backend) else None
+        for request in listed:
+            if self._can_start_normal(request, backend):
+                return request
         return None
 
-    @staticmethod
-    def _can_start(request: Request, backend: str) -> bool:
-        return request.ready and bool(request.pending) and request.running == 0 and request.selection.backend == backend
+    def _can_start(self, request: Request, backend: str) -> bool:
+        """Return True if a chunk of the request can start now, with each slot of the request free."""
+        backends = request.selection.backends
+        return (
+            request.ready
+            and bool(request.pending)
+            and request.running == 0
+            and backend in backends
+            and all(self._busy[item] is None for item in backends)
+        )
 
-    def start(self, backend: str, request: Request) -> None:
-        """Note that a chunk of the request starts on the slot of the backend."""
-        if self._busy[backend] is not None:
-            raise RuntimeError(f"the slot {backend} runs a chunk")
-        self._busy[backend] = request
+    def _can_start_normal(self, request: Request, backend: str) -> bool:
+        """Return True if a chunk of the normal request can start now.
+
+        Rule 2: in the grace time, no chunk of a normal request starts on the GPU. Rule 3: a slot
+        that another normal request keeps is not free for it.
+        """
+        if request.request_class is not RequestClass.NORMAL or not self._can_start(request, backend):
+            return False
+        backends = request.selection.backends
+        if GPU in backends and self.grace_remaining() > 0:
+            return False
+        return all(self._holders.get(item, request) is request for item in backends)
+
+    def start(self, request: Request) -> None:
+        """Note that a chunk of the request starts on each slot of the request."""
+        backends = request.selection.backends
+        for backend in backends:
+            if self._busy[backend] is not None:
+                raise RuntimeError(f"the slot {backend} runs a chunk")
+        for backend in backends:
+            self._busy[backend] = request
+            if request.request_class is RequestClass.NORMAL:
+                self._holders[backend] = request
         request.running += 1
         request.started = True
         if request.request_class is RequestClass.PRIORITY:
             self._priority_running += 1
-        else:
-            self._holders[(backend, request.request_class)] = request
 
-    def end(self, backend: str, request: Request) -> None:
-        """Note that the chunk of the request on the slot of the backend ended."""
-        if self._busy[backend] is not request:
-            raise RuntimeError(f"the slot {backend} does not run a chunk of this request")
-        self._busy[backend] = None
+    def end(self, request: Request) -> None:
+        """Note that the chunk of the request on its slots ended."""
+        backends = request.selection.backends
+        for backend in backends:
+            if self._busy[backend] is not request:
+                raise RuntimeError(f"the slot {backend} does not run a chunk of this request")
+        for backend in backends:
+            self._busy[backend] = None
         request.running -= 1
         if request.request_class is RequestClass.PRIORITY:
             self._priority_running -= 1
@@ -95,8 +117,8 @@ class ChunkScheduler:
 
     def request_ended(self, request: Request) -> None:
         """Note that the request left the request list: done, failed or cancelled."""
-        for key in [key for key, holder in self._holders.items() if holder is request]:
-            del self._holders[key]
+        for backend in [backend for backend, holder in self._holders.items() if holder is request]:
+            del self._holders[backend]
         # A priority request with no chunk that started does not use the GPU: it starts no grace time.
         if request.request_class is RequestClass.PRIORITY and request.started and request.running == 0:
             self._start_grace()

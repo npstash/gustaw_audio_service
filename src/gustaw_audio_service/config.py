@@ -16,7 +16,9 @@ from pathlib import Path
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from gustaw_audio_service.shared import PARAKEET_WINDOW_S
+from gustaw_audio_service.shared import BACKENDS
+from gustaw_audio_service.worker.engine import EngineProvider
+from gustaw_audio_service.worker.registry import ProviderError, load_provider
 
 PROJECT_DIR: Path = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH: Path = PROJECT_DIR / "config" / "config.yaml"
@@ -24,21 +26,12 @@ DEFAULT_CONFIG_PATH: Path = PROJECT_DIR / "config" / "config.yaml"
 CONFIG_FOLDER: str = "gustaw_audio_service"
 CONFIG_FILE: str = "config.yaml"
 
-ENGINES: frozenset[str] = frozenset({"whisper", "parakeet"})
-BACKENDS: frozenset[str] = frozenset({"GPU", "NPU"})
-# The configuration IDs that the field model of a request uses for its own values.
-RESERVED_IDS: frozenset[str] = frozenset({"auto", "default"})
-# The preference labels that are not traits. A trait of a model must not have one of these names.
-FIXED_LABELS: frozenset[str] = frozenset({"priority", "background", "language_detection"})
-# The key in "models" of the voice activity detector.
-VAD_MODEL: str = "silero-vad"
+# DEFAULT_ALIAS: the alias that the configuration file must have.
+DEFAULT_ALIAS: str = "default"
+# NO_HALLUCINATION: the trait of a model that writes no text in silence and no repetitions. The code reads it.
+NO_HALLUCINATION: str = "no_hallucination"
 # The bytes of one MB of the configuration file.
 BYTES_PER_MB: int = 1024 * 1024
-# Each engine can run only on these backends.
-ENGINE_BACKENDS: Mapping[str, frozenset[str]] = {
-    "whisper": frozenset({"GPU"}),
-    "parakeet": frozenset({"GPU", "NPU"}),
-}
 
 _COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 
@@ -57,44 +50,55 @@ class ServerConfig:
 class ModelSource:
     """A model on Hugging Face at one commit.
 
-    traits and max_chunk_s are None for a model that has no such key. A model that a
-    configuration uses has both.
+    traits is empty for a model with no such key. max_chunk_s is None for a model with no such
+    key. A model that a configuration uses has max_chunk_s.
     """
 
     name: str
     repo: str
     revision: str
     files: tuple[str, ...] | None
-    traits: tuple[str, ...] | None = None
+    traits: tuple[str, ...] = ()
     max_chunk_s: float | None = None
 
 
 @dataclass(frozen=True)
-class EngineConfig:
-    """A configuration: the fixed parts engine, model and backend. None is an open part.
+class EngineSource:
+    """An engine: its name in the configuration file and the class of its engine provider."""
 
-    runtime_layer_caching is the value of the key of a worker configuration, or None without
-    the key. None uses workers.runtime_layer_caching.
+    name: str
+    provider: type[EngineProvider]
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    """A worker configuration: the engine, the model and the backend of one worker process.
+
+    runtime_layer_caching is the value of the key of the configuration, or None without the
+    key. None uses workers.runtime_layer_caching.
     """
 
     id: str
-    engine: str | None
-    model: str | None
-    backend: str | None
+    engine: str
+    model: str
+    backend: str
     runtime_layer_caching: bool | None = None
 
-    @property
-    def is_worker(self) -> bool:
-        """Return True if the configuration fixes each part: it is one worker process."""
-        return self.engine is not None and self.model is not None and self.backend is not None
 
-    def matches(self, worker: EngineConfig) -> bool:
-        """Return True if the worker configuration has each fixed part of this configuration."""
-        return (
-            self.engine in (None, worker.engine)
-            and self.model in (None, worker.model)
-            and self.backend in (None, worker.backend)
-        )
+@dataclass(frozen=True)
+class CombinedConfig:
+    """A combined configuration: two worker configurations on different backends.
+
+    combine holds the IDs of the two worker configurations, in the order of the file. The worker
+    whose model has the trait NO_HALLUCINATION is the guard; the other one is the primary.
+    """
+
+    id: str
+    combine: tuple[str, str]
+
+
+# A configuration of the file: a worker configuration or a combined configuration.
+type ConfigItem = EngineConfig | CombinedConfig
 
 
 @dataclass(frozen=True)
@@ -106,11 +110,6 @@ class WorkersConfig:
     def caching(self, item: EngineConfig) -> bool:
         """Return the value of RUNTIME_LAYER_CACHING of the worker configuration item."""
         return self.runtime_layer_caching if item.runtime_layer_caching is None else item.runtime_layer_caching
-
-
-@dataclass(frozen=True)
-class SelectionConfig:
-    default_config: str
 
 
 @dataclass(frozen=True)
@@ -149,11 +148,32 @@ class SplitConfig:
     overlap_s: float
     min_silence_s: float
     vad_device: str
+    # VAD_MODEL: the key in models of the voice activity detector.
+    vad_model: str
 
 
 @dataclass(frozen=True)
 class MergeConfig:
     min_match_words: int
+
+
+@dataclass(frozen=True)
+class PreprocessConfig:
+    # PREPROCESS_MARGIN: the audio before and after each speech part.
+    margin_s: float
+
+
+@dataclass(frozen=True)
+class RepetitionConfig:
+    # REPEAT_WORDS: the number of words of a phrase. REPEAT_MAX: the number of occurrences above which it is a repetition.
+    words: int
+    max: int
+
+
+@dataclass(frozen=True)
+class CombineConfig:
+    # GUARD_GAP: the minimum time with no guard word in which the primary words are removed.
+    guard_gap_s: float
 
 
 @dataclass(frozen=True)
@@ -175,18 +195,34 @@ class PersonaDbConfig:
 @dataclass(frozen=True)
 class Config:
     server: ServerConfig
-    configurations: Mapping[str, EngineConfig]
+    # Each engine name with its engine provider, in the order of the file.
+    engines: Mapping[str, EngineSource]
+    configurations: Mapping[str, ConfigItem]
+    # Each alias with the ID of its configuration, in the order of the file.
+    aliases: Mapping[str, str]
     models: Mapping[str, ModelSource]
     workers: WorkersConfig
-    selection: SelectionConfig
     requests: RequestsConfig
     scheduler: SchedulerConfig
     decode: DecodeConfig
     split: SplitConfig
     merge: MergeConfig
+    preprocess: PreprocessConfig
+    repetition: RepetitionConfig
+    combine: CombineConfig
     jobs: JobsConfig
     speakers: SpeakersConfig
     persona_db: PersonaDbConfig
+
+    @property
+    def worker_configurations(self) -> Mapping[str, EngineConfig]:
+        """Return the worker configurations in the order of the file."""
+        return {key: item for key, item in self.configurations.items() if isinstance(item, EngineConfig)}
+
+    @property
+    def combined_configurations(self) -> Mapping[str, CombinedConfig]:
+        """Return the combined configurations in the order of the file."""
+        return {key: item for key, item in self.configurations.items() if isinstance(item, CombinedConfig)}
 
 
 class _Section:
@@ -277,50 +313,90 @@ def _model(name: str, section: _Section) -> ModelSource:
     if not _COMMIT_ID.fullmatch(revision):
         raise ConfigError(f"models.{name}.revision: expected a full commit ID (40 hex digits)")
     files = section.strings("files") if section.has("files") else None
-    traits = section.strings("traits", allow_empty=True) if section.has("traits") else None
-    if traits is not None:
-        for trait in traits:
-            if trait in FIXED_LABELS:
-                raise ConfigError(f"models.{name}.traits: {trait!r} is a fixed preference label")
+    traits = section.strings("traits", allow_empty=True) if section.has("traits") else ()
     max_chunk_s = section.number("max_chunk_s") if section.has("max_chunk_s") else None
     section.close()
     return ModelSource(name=name, repo=repo, revision=revision, files=files, traits=traits, max_chunk_s=max_chunk_s)
 
 
-def _configuration(config_id: str, section: _Section) -> EngineConfig:
-    engine = section.string("engine", ENGINES) if section.has("engine") else None
-    model = section.string("model") if section.has("model") else None
-    backend = section.string("backend", BACKENDS) if section.has("backend") else None
+def _engine(name: str, section: _Section) -> EngineSource:
+    reference = section.string("provider")
+    section.close()
+    try:
+        provider = load_provider(reference)
+    except ProviderError as error:
+        raise ConfigError(f"engines.{name}.provider: {error}") from error
+    return EngineSource(name=name, provider=provider)
+
+
+def _configuration(config_id: str, section: _Section, engines: Mapping[str, EngineSource]) -> ConfigItem:
+    if section.has("combine"):
+        return _combined(config_id, section)
+    engine = section.string("engine", frozenset(engines))
+    model = section.string("model")
+    backend = section.string("backend", frozenset(BACKENDS))
     caching = section.boolean("runtime_layer_caching") if section.has("runtime_layer_caching") else None
     section.close()
-    if model is not None and engine is None:
-        raise ConfigError(f"configurations.{config_id}.model: a model needs an engine")
-    if engine is not None and backend is not None and backend not in ENGINE_BACKENDS[engine]:
-        raise ConfigError(f"configurations.{config_id}.backend: {engine} cannot run on {backend}")
-    item = EngineConfig(id=config_id, engine=engine, model=model, backend=backend, runtime_layer_caching=caching)
-    if caching is not None and not item.is_worker:
+    if backend not in engines[engine].provider.backends():
+        raise ConfigError(f"configurations.{config_id}.backend: the engine {engine} cannot run on {backend}")
+    return EngineConfig(id=config_id, engine=engine, model=model, backend=backend, runtime_layer_caching=caching)
+
+
+def _combined(config_id: str, section: _Section) -> CombinedConfig:
+    if section.has("runtime_layer_caching"):
         raise ConfigError(
-            f"configurations.{config_id}.runtime_layer_caching: only a configuration that fixes "
-            "the engine, the model and the backend can have this key"
+            f"configurations.{config_id}.runtime_layer_caching: a combined configuration cannot have this key"
         )
-    return item
+    ids = section.strings("combine")
+    section.close()
+    if len(ids) != 2:
+        raise ConfigError(f"configurations.{config_id}.combine: expected two IDs of worker configurations")
+    return CombinedConfig(id=config_id, combine=(ids[0], ids[1]))
 
 
-def _check_model(item: EngineConfig, models: Mapping[str, ModelSource]) -> None:
+def _check_combined(
+    item: CombinedConfig, configurations: Mapping[str, ConfigItem], models: Mapping[str, ModelSource]
+) -> None:
+    """Raise ConfigError if the combined configuration does not name two workers as DESIGN, section 8.2, asks."""
+    key = f"configurations.{item.id}.combine"
+    workers: list[EngineConfig] = []
+    for worker_id in item.combine:
+        worker = configurations.get(worker_id)
+        if not isinstance(worker, EngineConfig):
+            raise ConfigError(f"{key}: {worker_id!r} is not an ID of a worker configuration")
+        workers.append(worker)
+    if workers[0].backend == workers[1].backend:
+        raise ConfigError(f"{key}: the two worker configurations must be on different backends")
+    guards = [worker for worker in workers if NO_HALLUCINATION in models[worker.model].traits]
+    if len(guards) != 1:
+        raise ConfigError(f"{key}: exactly one of the two models must have the trait {NO_HALLUCINATION}")
+
+
+def _check_model(item: EngineConfig, models: Mapping[str, ModelSource], engines: Mapping[str, EngineSource]) -> None:
     """Raise ConfigError if the model of the configuration is not valid for it."""
-    if item.model is None:
-        return
     model = models.get(item.model)
     if model is None:
         raise ConfigError(f"configurations.{item.id}.model: {item.model!r} is not a key of models")
-    if model.traits is None or model.max_chunk_s is None:
-        raise ConfigError(f"models.{item.model}: a model of a configuration needs traits and max_chunk_s")
-    # The parakeet encoder has a static input of PARAKEET_WINDOW_S. A longer chunk cannot run.
-    if item.engine == "parakeet" and model.max_chunk_s > PARAKEET_WINDOW_S:
+    if model.max_chunk_s is None:
+        raise ConfigError(f"models.{item.model}: a model of a configuration needs max_chunk_s")
+    # The engine provider can limit the chunk length, e.g. by a static input of its model.
+    limit = engines[item.engine].provider.chunk_limit_s()
+    if limit is not None and model.max_chunk_s > limit:
         raise ConfigError(
             f"models.{item.model}.max_chunk_s: {model.max_chunk_s:g} is more than the "
-            f"parakeet window of {PARAKEET_WINDOW_S:g} s"
+            f"chunk limit of {limit:g} s of the engine {item.engine}"
         )
+
+
+def _check_aliases(aliases: Mapping[str, str], configurations: Mapping[str, object]) -> None:
+    """Raise ConfigError for an alias with the ID of a configuration, of an unknown configuration, or no DEFAULT_ALIAS."""
+    for alias, target in aliases.items():
+        if alias in configurations:
+            raise ConfigError(f"aliases.{alias}: the alias has the ID of a configuration")
+        if target not in configurations:
+            raise ConfigError(f"aliases.{alias}: {target!r} is not an ID of configurations")
+    if DEFAULT_ALIAS not in aliases:
+        raise ConfigError(f"aliases.{DEFAULT_ALIAS}: missing")
 
 
 def parse_config(data: object) -> Config:
@@ -337,25 +413,32 @@ def parse_config(data: object) -> Config:
     models_section = root.section("models")
     models = {name: _model(name, models_section.section(name)) for name in models_section.keys()}
     models_section.close()
-    if VAD_MODEL not in models:
-        raise ConfigError(f"models.{VAD_MODEL}: missing (the voice activity detector)")
+
+    engines_section = root.section("engines")
+    engines = {name: _engine(name, engines_section.section(name)) for name in engines_section.keys()}
+    engines_section.close()
 
     configurations_section = root.section("configurations")
     configurations = {
-        config_id: _configuration(config_id, configurations_section.section(config_id))
+        config_id: _configuration(config_id, configurations_section.section(config_id), engines)
         for config_id in configurations_section.keys()
     }
     configurations_section.close()
     if not configurations:
         raise ConfigError("configurations: expected at least one configuration")
     for item in configurations.values():
-        if item.id in RESERVED_IDS:
-            raise ConfigError(f"configurations.{item.id}: the ID {item.id} is reserved")
-        _check_model(item, models)
-    # auto has each worker as a candidate: it needs at least one worker.
-    workers_of_file = [item for item in configurations.values() if item.is_worker]
-    if not workers_of_file:
-        raise ConfigError("configurations: expected at least one configuration that fixes the engine, the model and the backend")
+        if isinstance(item, EngineConfig):
+            _check_model(item, models, engines)
+    if not any(isinstance(item, EngineConfig) for item in configurations.values()):
+        raise ConfigError("configurations: expected at least one worker configuration")
+    for item in configurations.values():
+        if isinstance(item, CombinedConfig):
+            _check_combined(item, configurations, models)
+
+    aliases_section = root.section("aliases")
+    aliases = {alias: aliases_section.string(alias) for alias in aliases_section.keys()}
+    aliases_section.close()
+    _check_aliases(aliases, configurations)
 
     workers_section = root.section("workers")
     workers = WorkersConfig(
@@ -363,15 +446,6 @@ def parse_config(data: object) -> Config:
         runtime_layer_caching=workers_section.boolean("runtime_layer_caching"),
     )
     workers_section.close()
-
-    selection_section = root.section("selection")
-    selection = SelectionConfig(default_config=selection_section.string("default_config"))
-    selection_section.close()
-    default = configurations.get(selection.default_config)
-    if default is None:
-        raise ConfigError(f"selection.default_config: {selection.default_config!r} is not an ID of configurations")
-    if not any(default.matches(worker) for worker in workers_of_file):
-        raise ConfigError(f"selection.default_config: the configuration {default.id!r} has no candidate worker")
 
     requests_section = root.section("requests")
     requests = RequestsConfig(
@@ -403,12 +477,27 @@ def parse_config(data: object) -> Config:
         overlap_s=split_section.number("overlap_s"),
         min_silence_s=split_section.number("min_silence_s"),
         vad_device=split_section.string("vad_device"),
+        vad_model=split_section.string("vad_model"),
     )
     split_section.close()
+    if split.vad_model not in models:
+        raise ConfigError(f"split.vad_model: {split.vad_model!r} is not a key of models")
 
     merge_section = root.section("merge")
     merge = MergeConfig(min_match_words=merge_section.integer("min_match_words"))
     merge_section.close()
+
+    preprocess_section = root.section("preprocess")
+    preprocess = PreprocessConfig(margin_s=preprocess_section.number("margin_s", allow_zero=True))
+    preprocess_section.close()
+
+    repetition_section = root.section("repetition")
+    repetition = RepetitionConfig(words=repetition_section.integer("words"), max=repetition_section.integer("max"))
+    repetition_section.close()
+
+    combine_section = root.section("combine")
+    combine = CombineConfig(guard_gap_s=combine_section.number("guard_gap_s"))
+    combine_section.close()
 
     jobs_section = root.section("jobs")
     jobs = JobsConfig(result_ttl_s=jobs_section.number("result_ttl_s"))
@@ -428,15 +517,19 @@ def parse_config(data: object) -> Config:
     root.close()
     return Config(
         server=server,
+        engines=engines,
         configurations=configurations,
+        aliases=aliases,
         models=models,
         workers=workers,
-        selection=selection,
         requests=requests,
         scheduler=scheduler,
         decode=decode,
         split=split,
         merge=merge,
+        preprocess=preprocess,
+        repetition=repetition,
+        combine=combine,
         jobs=jobs,
         speakers=speakers,
         persona_db=persona_db,

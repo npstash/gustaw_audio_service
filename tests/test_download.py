@@ -141,12 +141,14 @@ def test_cli_uses_the_config_file_of_the_config_folder(
     user = tmp_path / "config-home" / CONFIG_FOLDER / CONFIG_FILE
     user.parent.mkdir(parents=True)
     text = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
-    turbo = load_config().models["whisper-large-v3-turbo"]
-    assert text.count(f"revision: {turbo.revision}") == 1
-    user.write_text(text.replace(f"revision: {turbo.revision}", f"revision: {REVISION_A}"), encoding="utf-8")
+    config = load_config()
+    # The model of the first worker configuration of the file.
+    model = config.models[next(iter(config.worker_configurations.values())).model]
+    assert text.count(f"revision: {model.revision}") == 1
+    user.write_text(text.replace(f"revision: {model.revision}", f"revision: {REVISION_A}"), encoding="utf-8")
     snapshot = FakeSnapshot()
     assert cli.main(["download"], snapshot) == 0
-    assert (turbo.repo, REVISION_A) in [(call[0], call[1]) for call in snapshot.calls]
+    assert (model.repo, REVISION_A) in [(call[0], call[1]) for call in snapshot.calls]
     assert f"configuration: {user}" in capsys.readouterr().err
     # --config replaces the file of the configuration folder.
     explicit = FakeSnapshot()

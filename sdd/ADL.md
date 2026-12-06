@@ -158,3 +158,12 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261205-06 Nestor de327d38fd36 A request that is not a priority request can use MAX_REQUEST_MEMORY less PRIORITY_MEMORY_RESERVE
 - 20261205-07 Opus-5.5 de327d38fd36 An upload over the free memory of its class, or decoded audio over the free memory less the upload, gives 413 request_memory_exceeded; this replaces audio_too_long
 - 20261205-08 Nestor de327d38fd36 The container has a memory limit of 20 GiB and no swap
+- 20261206-01 Nestor a783fb5184da The configuration whisper-turbo-parakeet-combo, the request fields audio_preprocessing and priority, aliases in place of open configurations and labels, greedy decoding with a repetition check (ADR-20261206-combo_and_simplified_selection)
+- 20261206-02 Opus-5.5 e4b81631ba1c The repetition check counts only the occurrences of a phrase that do not overlap
+- 20261206-03 Opus-5.5 e4b81631ba1c A primary word is in a gap of the guard if the middle of the word is in the gap
+- 20261206-04 Opus-5.5 e4b81631ba1c A failure of the primary or the guard chunk fails the combined request when both chunks ended
+- 20261206-05 Opus-5.5 d5a09306a49c The service finds the speech parts of each chunk after the split, before the request is ready
+- 20261206-06 Opus-5.5 d5a09306a49c Only the part of a speech part in the chunk gets the margin; a chunk with no speech part uses no slot
+- 20261206-07 Opus-5.5 ed6741eca073 The section engines of the configuration file gives the engine provider of each engine name as <module>:<class>; the code outside the provider modules uses no engine name
+- 20261206-08 Opus-5.5 ed6741eca073 Each engine provider class declares its backends and its chunk limit; the configuration validation reads them from the provider
+- 20261206-09 Opus-5.5 0733995fb17f The key of the model of the voice activity detector is the configuration value split.vad_model

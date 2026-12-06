@@ -2,7 +2,7 @@
 
 The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
-Status: the project files, the image, the model download, the worker process, the worker pool, the engine providers `whisper` and `parakeet`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. The service is tested on the target host. The speaker fields are a later step.
+Status: the project files, the image, the model download, the worker process, the worker pool, the engine providers `whisper` and `parakeet`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. The service is tested on the target host. The speakers are not implemented.
 
 ## Commands
 
@@ -19,7 +19,7 @@ Status: the project files, the image, the model download, the worker process, th
 
 ## API
 
-The API follows the OpenAI transcription API, with added fields. The operations are in [DESIGN.md](sdd/DESIGN.md), section 6.1.1.
+The API follows the OpenAI transcription API. Some fields are extensions of it. The operations are in [DESIGN.md](sdd/DESIGN.md), section 6.1.1.
 
 | Operation | Description |
 | --- | --- |
@@ -27,11 +27,11 @@ The API follows the OpenAI transcription API, with added fields. The operations 
 | `POST /v1/audio/jobs` | The same form. The answer is `202` with the job. |
 | `GET /v1/audio/jobs/{id}` | The state and the result of a job. |
 | `DELETE /v1/audio/jobs/{id}` | Cancel and remove a job. |
-| `GET /v1/models` | The workers, the configurations with open parts, `auto` and `default`, each with its candidates. |
+| `GET /v1/models` | The configurations and the aliases. |
 
-Example: `curl -F file=@clip.wav -F model=auto -F preferences=priority http://127.0.0.1:38445/v1/audio/transcriptions`.
+Example: `curl -F file=@clip.wav -F model=whisper -F language=pl http://127.0.0.1:38445/v1/audio/transcriptions`.
 
-`model` is a configuration ID, `auto` (each worker) or `default` (the configuration `selection.default_config`). The labels of `preferences` filter the candidates from left to right: `priority`, `background`, `language_detection` and each trait of a model, e.g. `fast`, `accurate`, `no_hallucination`. The selection is in [DESIGN.md](sdd/DESIGN.md), section 6.1.2.
+`model` is a configuration ID or an alias, e.g. `whisper`, `parakeet`, `default` or `whisper-turbo-parakeet-combo`. The client selects the configuration; the service never selects one by the audio. `priority` (`true` by default) makes a priority request. `audio_preprocessing` (`true` by default) gives the workers only the speech parts of each chunk. The selection is in [DESIGN.md](sdd/DESIGN.md), section 6.1.2.
 
 The service writes one log line for each request to the standard output.
 
@@ -39,10 +39,13 @@ The service writes one log line for each request to the standard output.
 
 `config/config.yaml` holds the default values, the configurations and the models. The keys are in [DESIGN.md](sdd/DESIGN.md), section 8.2.
 
-- A configuration fixes some or all of `engine`, `model` and `backend`. A configuration that fixes all three is a worker: one worker process. A configuration with an open part uses the workers that match its fixed parts.
-- Each model has a Hugging Face repository and a full commit ID. A model of a configuration also has `traits` and `max_chunk_s`.
-- `selection.default_config` is the configuration of `model=default`. It must have at least one candidate worker. The file must have at least one worker.
-- `workers.runtime_layer_caching` turns the OpenVINO model cache on or off for each worker. A worker configuration can replace it with its own `runtime_layer_caching`. A configuration with an open part cannot have this key. See "Compile caches".
+- `engines` gives the engine provider of each engine name, as `<module>:<class>`. The provider gives the backends of the engine and its chunk limit. The code uses no engine name.
+- A worker configuration fixes `engine`, `model` and `backend`: one worker process.
+- A combined configuration names two worker configurations on different backends with `combine`. The worker whose model has the trait `no_hallucination` is the guard.
+- `split.vad_model` names the model of the voice activity detector in `models`.
+- Each model has a Hugging Face repository and a full commit ID. A model of a configuration also has `max_chunk_s`, and optional `traits`.
+- `aliases` gives names of configurations. The alias `default` is required. The file must have at least one worker configuration.
+- `workers.runtime_layer_caching` turns the OpenVINO model cache on or off for each worker. A worker configuration can replace it with its own `runtime_layer_caching`. A combined configuration cannot have this key. See "Compile caches".
 
 The service uses the first file of this list:
 
@@ -118,7 +121,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/cli.py` | The command line. |
 | `src/gustaw_audio_service/config.py` | The selection, the load and the validation of the configuration file. |
 | `src/gustaw_audio_service/download.py` | The model download. |
-| `src/gustaw_audio_service/shared.py` | The value types and the errors of the main process and the worker: audio, chunk result, capabilities, failures. Also PARAKEET_WINDOW. |
+| `src/gustaw_audio_service/shared.py` | The value types and the errors of the main process and the worker: audio, chunk result, capabilities, failures. Also BACKENDS. |
 | `src/gustaw_audio_service/main/` | The main process. |
 | `src/gustaw_audio_service/main/worker_pool.py` | The interface of the worker pool. |
 | `src/gustaw_audio_service/main/process_pool.py` | The worker pool with one worker process for each worker configuration. |
@@ -129,8 +132,10 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/main/openvino_vad.py` | The voice activity detector Silero VAD with OpenVINO. |
 | `src/gustaw_audio_service/main/splitter.py` | The splitter: the cuts of the audio into chunks. |
 | `src/gustaw_audio_service/main/merger.py` | The merger: the transcript from the chunk results. |
+| `src/gustaw_audio_service/main/preprocess.py` | The preprocessing: the speech parts of a chunk, the joined audio and the time map. |
+| `src/gustaw_audio_service/main/chunk_results.py` | The repetition check and the merge of the two chunk results of a combined configuration. |
 | `src/gustaw_audio_service/main/errors.py` | The errors of a request with the HTTP status and the error code of the api. |
-| `src/gustaw_audio_service/main/selection.py` | The selection: the candidates of a configuration, the filters, the worker and the class of a request. |
+| `src/gustaw_audio_service/main/selection.py` | The selection: the configuration, the workers and the class of a request. |
 | `src/gustaw_audio_service/main/requests.py` | The request list: the accepted requests, their state and the limits. |
 | `src/gustaw_audio_service/main/scheduler.py` | The chunk scheduler: the slots, the grace time and the rules. |
 | `src/gustaw_audio_service/main/clock.py` | The clock of the grace time. |
@@ -143,7 +148,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/main/server.py` | The start and the stop of the service: the loads, the HTTP server, the signals. |
 | `src/gustaw_audio_service/worker/` | The worker process. |
 | `src/gustaw_audio_service/worker/engine.py` | The interface of an engine provider. |
-| `src/gustaw_audio_service/worker/registry.py` | The engine providers by engine name. |
+| `src/gustaw_audio_service/worker/registry.py` | The load of an engine provider from its reference in the configuration file. |
 | `src/gustaw_audio_service/worker/whisper.py` | The engine provider `whisper`. |
 | `src/gustaw_audio_service/worker/parakeet.py` | The engine provider `parakeet`: the encoder, the greedy TDT decode, the words and the segments. |
 | `src/gustaw_audio_service/worker/parakeet_features.py` | The mel features of Parakeet with NumPy. |

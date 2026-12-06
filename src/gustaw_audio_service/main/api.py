@@ -90,7 +90,7 @@ class Api:
         self._jobs = jobs
         self._max_upload_mb = config.decode.max_upload_mb
         self._stopping = False
-        catalog = Catalog.build(config.configurations, config.models, config.selection.default_config, pool)
+        catalog = Catalog.build(config.configurations, config.models, config.aliases, pool)
         self._models = model_entries(catalog, int(time.time()) if created is None else created)
 
     def application(self) -> web.Application:
@@ -182,5 +182,5 @@ class Api:
         return web.json_response(body)
 
     async def models(self, request: web.Request) -> web.Response:
-        """GET /v1/models: the workers, the configurations with open parts, auto and default."""
+        """GET /v1/models: the configurations and the aliases."""
         return web.json_response(self._models)
