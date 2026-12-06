@@ -372,7 +372,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 - A speech part is a run of speech frames with the hysteresis of the splitter (section 6.2.5). Only the part of a speech part in the chunk counts. Each part gets PREPROCESS_MARGIN (0.2 s) before and after it, inside the chunk. Parts that touch or overlap become one part.
 - The worker gets the speech parts of the chunk, joined in their order, with no gap.
 - A time map changes each word time and each segment time of the chunk result back to the time of the chunk. A start time at a join goes to the part after it, an end time to the part before it. The merger thus gets times of the uploaded audio.
-- A chunk with no speech part gets an empty chunk result: no text, no language, no segments and an empty word list. No worker runs it, and it uses no slot.
+- A chunk with no speech part gets an empty chunk result: no text, no language, no segments and an empty word list. No worker runs it, and it uses no slot. A request whose other chunks have no speech part completes at once, also in the grace time.
 - The service applies no noise removal.
 
 **Repetition check.** Each chunk result of a worker whose model has no trait `no_hallucination` gets a check. A repetition is a phrase of REPEAT_WORDS (6) words that occurs more than REPEAT_MAX (3) times. The words are normalized: lowercase and with no punctuation.

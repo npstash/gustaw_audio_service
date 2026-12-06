@@ -1043,6 +1043,25 @@ def test_a_chunk_with_no_speech_gets_an_empty_result_and_no_worker_runs_it(tmp_p
     asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
 
 
+def test_a_request_with_no_speech_completes_without_a_slot(tmp_path: Path) -> None:
+    async def main() -> None:
+        harness = Harness(tmp_path / "audio", chunk_samples=PRE_CHUNK, splitter_vad=FakeVad([(0.0, _s(PRE_CHUNK))]))
+        # A priority request with speech in its second chunk starts the grace time: the GPU takes no normal chunk.
+        first = await harness.submit(1, 2, TURBO, priority=True)
+        await harness.complete(1, 1)
+        await first.result()
+        assert harness.service.scheduler.grace_remaining() > 0
+        # A normal request with no speech completes at once, in the grace time, with no worker run.
+        silent = await harness.submit(2, 1, TURBO)
+        await settle()
+        assert silent.status is RequestState.DONE
+        assert (await silent.result()).text == ""
+        assert harness.started() == [101]
+        assert harness.files() == []
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
 def test_without_audio_preprocessing_the_workers_get_the_full_chunk(tmp_path: Path) -> None:
     async def main() -> None:
         silence = FakeVad([(0.0, _s(PRE_CHUNK))])

@@ -253,6 +253,7 @@ class ScheduledTranscriptionService(TranscriptionService):
                 self._fail(request, ValueError("the splitter gave no chunks"))
                 return
             request.set_chunks(split.chunks)
+            self._skip_silent(request)
         finally:
             self._prepare_tasks.pop(request, None)
         self._dispatch()
@@ -291,13 +292,20 @@ class ScheduledTranscriptionService(TranscriptionService):
             self._dispatching = False
         self._arm_grace_timer()
 
-    def _start_chunk(self, request: Request) -> None:
-        # A chunk with no speech part gets an empty chunk result: no worker runs it.
+    def _skip_silent(self, request: Request) -> None:
+        """Give each next chunk with no speech part an empty chunk result: no worker runs it.
+
+        It runs after the split and after each chunk end, so a request whose other chunks have no
+        speech completes at once and does not wait for a slot. A request with all chunk results completes.
+        """
+        if not request.active or request.running:
+            return
         while request.pending and request.audio_preprocessing and not request.speech.get(request.pending[0].index):
             request.results.append((request.pending.popleft(), EMPTY_RESULT))
-        if not request.pending:
+        if not request.pending and request.ready:
             self._complete(request)
-            return
+
+    def _start_chunk(self, request: Request) -> None:
         chunk = request.pending.popleft()
         try:
             if request.audio is None:
@@ -377,8 +385,8 @@ class ScheduledTranscriptionService(TranscriptionService):
             if request.active:
                 # One chunk of a request runs at a time: the results arrive in the order of the chunks.
                 request.results.append((chunk, outcome))
-                if not request.pending and request.running == 0:
-                    self._complete(request)
+                if request.running == 0:
+                    self._skip_silent(request)
         else:
             if isinstance(outcome, ChunkFailedError):
                 self._fail(request, RequestChunkFailedError(outcome))
