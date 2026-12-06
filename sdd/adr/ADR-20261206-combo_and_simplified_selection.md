@@ -21,7 +21,7 @@ The values are the word error rate after a normalization of numbers and units.
 - Whisper large-v3 needs 8.5 s for 30 s of speech on the GPU of the target host. QAS-001 of the voice client allows 2 s for the full command. Thus large-v3 cannot serve voice commands.
 - Whisper turbo on the GPU and Parakeet on the NPU run at the same time with no loss. For 10 s of speech: 0.86 s and 0.43 s. For 30 s of speech: 2.45 s and 1.15 s.
 - Two models give no majority for each word. A vote of words needs three models.
-- The Whisper pipeline of OpenVINO GenAI 2026.4.1 applies `num_beams`. On the CPU, 5 beams changed the text of 30 s of speech and needed 1.55 times the time of greedy decoding. The time on the GPU is not measured.
+- Beam search with 5 beams in Whisper turbo gave no constant gain on 24 chunks of 30 s: lectures, voice recordings and phone calls. In chunks with a signal-to-noise ratio below 10 dB, it made two new repetitions and removed one. On the CPU, it needed 1.3 times the time of greedy decoding.
 - A repair of each 30 s chunk with GLM 4.7 flash on Cloudflare through the Agent Broker, with up to 10 earlier chunks as context, needed 41 s to 75 s for each chunk. 9 of 16 chunks gave no reply in 120 s. The replies were almost copies of the Whisper text.
 
 The selection has more parts than its clients use:
@@ -51,8 +51,7 @@ The selection has more parts than its clients use:
 
 ### Decoding
 
-- A Whisper worker configuration can set `num_beams`. The default is 1: greedy decoding.
-- Measure the time on the GPU before a configuration for voice commands sets more than 1.
+- Whisper uses greedy decoding. The service has no beam search.
 
 ### Selection
 
@@ -80,4 +79,3 @@ The selection has more parts than its clients use:
 - A combined request of 30 s of speech needs about 2.5 s. It does not meet QAS-001 of the voice client for 30 s. It meets QAS-001 for 10 s.
 - Whisper large-v3 stays a configuration, but no alias and no rule selects it.
 - The selection code, the label parser, the tie rule and the background rule of the scheduler are removed. The tests of the filters, of the tie and of the background class are removed.
-- 5 beams make each Whisper chunk slower. A configuration for voice commands keeps greedy decoding until a measurement on the GPU shows that it meets QAS-001.
