@@ -27,11 +27,11 @@ The API follows the OpenAI transcription API, with added fields. The operations 
 | `POST /v1/audio/jobs` | The same form. The answer is `202` with the job. |
 | `GET /v1/audio/jobs/{id}` | The state and the result of a job. |
 | `DELETE /v1/audio/jobs/{id}` | Cancel and remove a job. |
-| `GET /v1/models` | The workers, the configurations with open parts, `auto` and `default`, each with its candidates. |
+| `GET /v1/models` | The configurations and the aliases. |
 
-Example: `curl -F file=@clip.wav -F model=auto -F preferences=priority http://127.0.0.1:38445/v1/audio/transcriptions`.
+Example: `curl -F file=@clip.wav -F model=whisper -F language=pl http://127.0.0.1:38445/v1/audio/transcriptions`.
 
-`model` is a configuration ID, `auto` (each worker) or `default` (the configuration `selection.default_config`). The labels of `preferences` filter the candidates from left to right: `priority`, `background`, `language_detection` and each trait of a model, e.g. `fast`, `accurate`, `no_hallucination`. The selection is in [DESIGN.md](sdd/DESIGN.md), section 6.1.2.
+`model` is a configuration ID or an alias, e.g. `whisper`, `parakeet`, `default` or `whisper-turbo-parakeet-combo`. The client selects the configuration; the service never selects one by the audio. `priority` (`true` by default) makes a priority request. `audio_preprocessing` (`true` by default) gives the workers only the speech parts of each chunk. The selection is in [DESIGN.md](sdd/DESIGN.md), section 6.1.2.
 
 The service writes one log line for each request to the standard output.
 
@@ -39,10 +39,11 @@ The service writes one log line for each request to the standard output.
 
 `config/config.yaml` holds the default values, the configurations and the models. The keys are in [DESIGN.md](sdd/DESIGN.md), section 8.2.
 
-- A configuration fixes some or all of `engine`, `model` and `backend`. A configuration that fixes all three is a worker: one worker process. A configuration with an open part uses the workers that match its fixed parts.
-- Each model has a Hugging Face repository and a full commit ID. A model of a configuration also has `traits` and `max_chunk_s`.
-- `selection.default_config` is the configuration of `model=default`. It must have at least one candidate worker. The file must have at least one worker.
-- `workers.runtime_layer_caching` turns the OpenVINO model cache on or off for each worker. A worker configuration can replace it with its own `runtime_layer_caching`. A configuration with an open part cannot have this key. See "Compile caches".
+- A worker configuration fixes `engine`, `model` and `backend`: one worker process.
+- A combined configuration names two worker configurations on different backends with `combine`. The worker whose model has the trait `no_hallucination` is the guard.
+- Each model has a Hugging Face repository and a full commit ID. A model of a configuration also has `max_chunk_s`, and optional `traits`.
+- `aliases` gives names of configurations. The alias `default` is required. The file must have at least one worker configuration.
+- `workers.runtime_layer_caching` turns the OpenVINO model cache on or off for each worker. A worker configuration can replace it with its own `runtime_layer_caching`. A combined configuration cannot have this key. See "Compile caches".
 
 The service uses the first file of this list:
 
@@ -130,7 +131,7 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/main/splitter.py` | The splitter: the cuts of the audio into chunks. |
 | `src/gustaw_audio_service/main/merger.py` | The merger: the transcript from the chunk results. |
 | `src/gustaw_audio_service/main/errors.py` | The errors of a request with the HTTP status and the error code of the api. |
-| `src/gustaw_audio_service/main/selection.py` | The selection: the candidates of a configuration, the filters, the worker and the class of a request. |
+| `src/gustaw_audio_service/main/selection.py` | The selection: the configuration, the workers and the class of a request. |
 | `src/gustaw_audio_service/main/requests.py` | The request list: the accepted requests, their state and the limits. |
 | `src/gustaw_audio_service/main/scheduler.py` | The chunk scheduler: the slots, the grace time and the rules. |
 | `src/gustaw_audio_service/main/clock.py` | The clock of the grace time. |

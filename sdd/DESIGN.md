@@ -97,7 +97,7 @@ flowchart TD
 ```
 
 - **api:** the HTTP operations, the validation, the error answers.
-- **selection:** finds the worker and the class of a request from `model`, `preferences`, `language` and `prompt` (section 6.1.2).
+- **selection:** finds the configuration and the class of a request from `model`, `language` and `priority` (section 6.1.2).
 - **decoder:** runs ffmpeg and writes the decoded audio to a temporary file.
 - **splitter:** cuts the audio into chunks (section 6.1.4).
 - **request list:** holds the accepted requests and applies the limits.
@@ -143,7 +143,7 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | `POST /v1/audio/jobs` | The same form. Answer `202` `Job` at once, with the job ID and the state `queued`. |
 | `GET /v1/audio/jobs/{id}` | `Job` (see "Jobs"). `404` for an unknown job. |
 | `DELETE /v1/audio/jobs/{id}` | Cancels a job that is not done (see "Cancellation"). Removes the job and its result. `404` for an unknown job. |
-| `GET /v1/models` | The list of the workers, of the configurations with open parts, of `auto` and of `default` (see "Configurations"). |
+| `GET /v1/models` | The list of the configurations and of the aliases (see "Configurations"). |
 | Errors | The OpenAI error form: `error` with `message`, `type`, `code` and `param` (see "Errors"). |
 
 **Request.** Form fields:
@@ -151,20 +151,22 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 | Field | Required | Description |
 | --- | --- | --- |
 | `file` | yes | The audio. Each format that ffmpeg reads. WAV with 16 kHz mono PCM skips the decode. |
-| `model` | yes | The ID of a configuration, `auto` or `default` (section 6.1.2). |
+| `model` | yes | The ID of a configuration or an alias (section 6.1.2). |
 | `language` | no | ISO 639-1 code. It forces the language. Without it, the engine detects the language, if it can. |
 | `prompt` | no | Vocabulary for the engine, if the engine supports it. |
 | `response_format` | no | `json` (default): only `text`. `verbose_json`: all fields. Other values give `400`. |
-| `preferences` | no | Added field. An ordered list of labels, separated by commas (section 6.1.2). |
+| `priority` | no | Added field. `true` (default) or `false`. `true` makes a priority request (section 6.1.3). |
+| `audio_preprocessing` | no | Added field. `true` (default) or `false`. With `true`, the workers get only the speech parts of each chunk (section 6.1.4). |
 | `speakers` | no | Added field. `none` (default), `identify` or `diarize`. |
 
 The body is `multipart/form-data`. Other content types give `400` `invalid_value`.
 
 - A field that is not in the table has no effect.
 - A field of the table that is two times in the form gives `400` `invalid_value`.
-- The service ignores the white space at the start and the end of each text field, except `preferences` (section 6.1.2).
-- An empty `language`, `prompt`, `response_format` or `speakers` counts as not given.
-- The service changes `language` to lowercase. The selection keeps only the workers that know the language (section 6.1.2). A Whisper worker knows the language tokens of its model folder.
+- The service ignores the white space at the start and the end of each text field.
+- An empty `language`, `prompt`, `response_format`, `speakers`, `priority` or `audio_preprocessing` counts as not given.
+- `priority` and `audio_preprocessing` accept only `true` and `false`. Another value gives `400` `invalid_value`.
+- The service changes `language` to lowercase. Each worker of the configuration must know the language (section 6.1.2). A Whisper worker knows the language tokens of its model folder.
 - A text field is at most MAX_FIELD (64 KiB). A longer field gives `400` `invalid_value`.
 - The body is at most MAX_UPLOAD (300 MB) and FORM_OVERHEAD (1 MiB). One MB of MAX_UPLOAD is 1 048 576 bytes.
 - The service accepts each value of `speakers`, but the result has no speaker fields before step 9 ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)).
@@ -179,7 +181,7 @@ A function that the worker of the request does not support is not an error. The 
 | `language` | The language with the most audio, or `null` if the engine detects none. |
 | `duration` | The length of the audio in seconds. |
 | `segments` | A list. Each segment has `start`, `end`, `text` and `language`. |
-| `model` | Added field. A list with one item: the configuration ID of the worker that did the work. |
+| `model` | Added field. A list with the configuration ID of each worker that did the work: one item, or two items for a combined configuration (primary, then guard). |
 | `warnings` | Added field. A list. Each warning has `code` and `message`. The codes: `overlap_text_kept` (a merge kept the text of an overlap two times), `prompt_ignored` (the worker of the request has no `prompt` capability). |
 | `speakers_status` | Added field, only on request. `done` or `not_possible`, with a `reason`. |
 | `speakers` | Added field, only on request. A list. Each entry has a label of this result (`S1`), `identity` (the ID in Persona DB, or `null`), `metadata` (or `null`) and `score`. |
@@ -191,9 +193,9 @@ The result has no word list. The service uses word times only inside. Each time 
 
 | Status | `type` | `code` | Cause |
 | --- | --- | --- | --- |
-| `400` | `invalid_request_error` | `invalid_value` | A missing or bad field: a preference label that is not known, a `language` that no candidate knows, a `response_format` or `speakers` value that is not known. |
+| `400` | `invalid_request_error` | `invalid_value` | A missing or bad field: a `language` that a worker of the configuration does not know, a `response_format`, `speakers`, `priority` or `audio_preprocessing` value that is not known. |
 | `400` | `invalid_request_error` | `decode_failed` | Audio that the decoder cannot read. |
-| `404` | `invalid_request_error` | `model_not_found` | A `model` that is not `auto`, not `default` and not an allowed configuration, or a configuration with no candidate. |
+| `404` | `invalid_request_error` | `model_not_found` | A `model` that is not a configuration and not an alias. |
 | `404` | `invalid_request_error` | `job_not_found` | A job ID that is not in the job store. |
 | `413` | `invalid_request_error` | `upload_too_large` | An upload over MAX_UPLOAD (300 MB). |
 | `413` | `invalid_request_error` | `request_memory_exceeded` | An upload or decoded audio that does not fit into the free memory of the request (section 6.1.3). |
@@ -238,94 +240,73 @@ The result has no word list. The service uses word times only inside. Each time 
 | `result` | The result in the `response_format` of the request, or `null`. |
 | `error` | The object in `error` of the error form (`message`, `type`, `code`, `param`), or `null`. |
 
-**Configurations.** A configuration fixes some or all of the parts engine, model and backend. Each part is optional, but a model needs an engine.
+**Configurations.** A configuration is a worker configuration or a combined configuration.
 
-- A configuration that fixes the engine, the model and the backend is a worker configuration: one worker process.
-- A configuration with an open part has no worker.
-- The candidates of a configuration are the workers that match its fixed parts, in the order of the configuration file.
+- A worker configuration fixes the engine, the model and the backend. It is one worker process.
+- A combined configuration names two worker configurations on different backends. The model of one of them has the trait `no_hallucination`: this worker is the guard. The other worker is the primary. A combined configuration has no worker of its own (section 6.1.4, "Combined configuration").
+- An alias is a name of a configuration. The configuration file gives the aliases. The alias `default` is required.
 
-The model of a worker has `traits` and `max_chunk_s` (section 8.2). A worker has these properties:
+The model of a worker has `traits` and `max_chunk_s` (section 8.2). The code reads the traits; it uses no model name. A worker has these properties:
 
 | Property | Description |
 | --- | --- |
 | `id` | The value for `model`. |
 | `engine`, `model_name` | E.g. `whisper`, `large-v3-turbo`. |
 | `backend` | `GPU` or `NPU`. |
-| `traits` | The traits of its model, e.g. `fast`, `accurate`, `no_hallucination`. |
+| `traits` | The traits of its model, e.g. `no_hallucination`. A list, also empty. |
 | `max_chunk_s` | The maximum chunk length of its model, with the overlap. |
 | `capabilities` | `language_detection`, `prompt`, `word_times`. |
 
-`GET /v1/models` returns the OpenAI list form: `object` is `list`. `data` has the entries of the configurations in the order of the file, then `auto`, then `default`.
+`GET /v1/models` returns the OpenAI list form: `object` is `list`. `data` has the entries of the configurations in the order of the file, then the entries of the aliases in the order of the file.
 
 - Each entry has the OpenAI fields `id`, `object` (`model`), `created` (the start time of the service) and `owned_by` (`gustaw_audio_service`).
-- The entry of a worker has the properties above as added fields. `traits` and `capabilities` are lists.
-- The entry of a configuration with open parts has only the added fields of its fixed parts (`engine`, `model_name`, `backend`) and `candidates`. `candidates` is the list of the IDs of its candidates.
-- A configuration with open parts and no candidate has no entry.
-- The entry of `auto` has only the added field `candidates`, with each worker.
-- The entry of `default` has the added fields of DEFAULT_CONFIG (`whisper`): its fixed parts and its candidates.
-- The lists of `auto` and `default` are never empty. Without a candidate for one of them, the service does not start (section 8.2).
+- The entry of a worker configuration has the properties above as added fields. `traits` and `capabilities` are lists.
+- The entry of a combined configuration has the added fields `primary` and `guard` (the IDs of its two worker configurations) and `max_chunk_s` (section 6.1.2).
+- The entry of an alias has only the added field `alias_of`: the ID of its configuration.
 
-Default set of workers:
+Default set of worker configurations:
 
 | ID | Engine | Model | Backend | Traits | Max chunk | Language detection | Prompt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `whisper-turbo-gpu` | whisper | large-v3-turbo | GPU | fast | 30 s | yes | yes |
-| `whisper-large-v3-gpu` | whisper | large-v3 | GPU | accurate | 30 s | yes | yes |
-| `parakeet-gpu` | parakeet | tdt-0.6b-v3 | GPU | fast, no_hallucination | 30 s | no | no |
-| `parakeet-npu` | parakeet | tdt-0.6b-v3 | NPU | fast, no_hallucination | 30 s | no | no |
+| `whisper-turbo-gpu` | whisper | large-v3-turbo | GPU | — | 30 s | yes | yes |
+| `whisper-large-v3-gpu` | whisper | large-v3 | GPU | — | 30 s | yes | yes |
+| `parakeet-gpu` | parakeet | tdt-0.6b-v3 | GPU | no_hallucination | 30 s | no | no |
+| `parakeet-npu` | parakeet | tdt-0.6b-v3 | NPU | no_hallucination | 30 s | no | no |
 
-Default set of configurations with open parts:
+Default combined configuration:
 
-| ID | Engine | Model | Backend | Candidates |
-| --- | --- | --- | --- | --- |
-| `whisper` | whisper | — | — | `whisper-turbo-gpu`, `whisper-large-v3-gpu` |
-| `parakeet` | parakeet | tdt-0.6b-v3 | — | `parakeet-gpu`, `parakeet-npu` |
+| ID | Primary | Guard |
+| --- | --- | --- |
+| `whisper-turbo-parakeet-combo` | `whisper-turbo-gpu` | `parakeet-npu` |
 
-Each worker has word times. All workers load at the start of the service. A configuration with open parts loads nothing.
+Default aliases:
+
+| Alias | Configuration |
+| --- | --- |
+| `whisper` | `whisper-turbo-gpu` |
+| `parakeet` | `parakeet-gpu` |
+| `default` | `whisper-turbo-gpu` |
+
+Each worker has word times. All workers load at the start of the service.
 
 #### 6.1.2 Selection
 
-The selection gives each request one worker and a class. All chunks of the request run on that worker.
+The selection gives each request its configuration and its class.
 
-**Candidates.** The field `model` gives the configuration:
+- `model` is the ID of a configuration or an alias. An alias gives its configuration. Another value gives `404` `model_not_found`. An empty value gives `400` `invalid_value` with the param `model`.
+- With `language`, each worker of the configuration must know the language. Else the request gets `400` `invalid_value` with the param `language`.
+- Without `language`, a worker with the capability `language_detection` detects the language. The chunk results of another worker have no language.
+- A prompt that a worker cannot use gives the result warning `prompt_ignored` (section 6.1.1).
+- The service never selects a configuration by the audio, e.g. by its length.
 
-- `auto` fixes no part: each worker is a candidate.
-- `default` is the configuration DEFAULT_CONFIG (`whisper`).
-- Another value is the ID of a configuration. An unknown ID gives `404` `model_not_found`.
-
-The candidates are the workers that match the fixed parts of the configuration, in the order of the configuration file. With no candidate, the request gets `404` `model_not_found`. `auto` and `default` always have a candidate (section 8.2).
-
-**Filters.** Each filter takes the list of candidates and gives a shorter or equal list. The filters run in this order:
-
-1. `language`, if the request has it: keep the candidates whose languages contain it. This filter is always the first one and is never skipped: an empty output gives `400` `invalid_value` with the param `language`.
-2. The labels of `preferences`, from left to right. A label whose output is empty is skipped: the list before it stays.
-3. `prompt`, if the request has it: keep the candidates with the capability `prompt`. An empty output is skipped.
-4. The tie: keep exactly one candidate. The candidate with the most capabilities wins. Then the fastest backend wins, then the first candidate in the order of the file.
-
-The order of the backends from the fastest to the slowest is GPU, NPU, CPU. No engine runs on the CPU (section 2).
-
-**Labels.**
-
-| Label | Filter |
-| --- | --- |
-| `priority` | Keep the candidates with the fastest backend in the list. |
-| `background` | Keep the candidates with the slowest backend in the list. |
-| A trait | Keep the candidates whose model has the trait. Each word in `traits` of a model of the configuration file is a trait label. |
-| `language_detection` | Keep the candidates with the capability `language_detection`. |
-
-A prompt that the selected worker cannot use gives the result warning `prompt_ignored` (section 6.1.1).
-
-**Class.** The first of the labels `priority` and `background` sets the class: priority or background. With neither label, the class is normal.
-
-**Field values.** The labels of `preferences` are separated by commas. The white space around a label has no effect. A field with no text or only white space has no labels. An empty label or an unknown label gives `400` `invalid_value` with the param `preferences`. An empty `model` gives `400` `invalid_value` with the param `model`.
+**Class.** The field `priority` sets the class: priority (`true`, the default) or normal (`false`).
 
 **Order of the errors.** The selection checks the fields in this order. The first error is the answer.
 
-1. `model`: an empty value gives `400` `invalid_value`. An unknown ID or a configuration with no candidate gives `404` `model_not_found`.
-2. `preferences`: an empty or unknown label gives `400` `invalid_value`.
-3. `language`: the filter `language` (see "Filters").
+1. `model`: an empty value gives `400` `invalid_value`. An unknown value gives `404` `model_not_found`.
+2. `language`: a language that a worker of the configuration does not know gives `400` `invalid_value`.
 
-**Result.** The selection gives the worker (its configuration ID, engine, model and backend), the class and `max_chunk_s` of the model of the worker.
+**Result.** The selection gives the configuration (one worker, or a primary and a guard), the class and the maximum chunk length: `max_chunk_s` of the model of the worker. For a combined configuration, it is the smaller value of the two models.
 
 #### 6.1.3 Request list and chunk scheduler
 
@@ -343,21 +324,22 @@ A prompt that the selected worker cannot use gives the result warning `prompt_ig
 
 **Slots.** The scheduler has two slots: the GPU and the NPU. Each slot runs one chunk. A chunk that runs is never stopped. A request runs all its chunks on the slot of its worker, one chunk at a time. Thus its chunk results arrive in the order of the audio.
 
+- A chunk of a combined request runs on both slots at the same time: the primary on its slot, the guard on its slot. It starts only when both slots are free. The chunk ends when both results are there.
+
 **Ready requests.** A request is ready when its decode and its split are done. A chunk that runs again after a failure goes first on its worker ("Failures" in section 6.1.1).
 
 **Rules.** When a slot is free, the scheduler selects the next chunk in this order:
 
 1. **Priority.** The oldest priority request gets all its chunks before each other request. Priority requests run in arrival order. From the acceptance of a priority request to its end, no chunk of another request starts on any slot. This also applies during its decode. All slots also stay locked while a chunk of a priority request runs, also after that request ended.
-2. **Grace.** The grace starts when the last chunk of the last priority request with a started chunk ends. This also applies when that request fails or is cancelled after the start of a chunk. A priority request with no chunk that started starts no grace, e.g. after a failure of its decode or its split, or a cancellation before its first chunk. For PRIORITY_GRACE (60 s), the GPU takes no chunk of another class. The NPU stays in use.
+2. **Grace.** The grace starts when the last chunk of the last priority request with a started chunk ends. This also applies when that request fails or is cancelled after the start of a chunk. A priority request with no chunk that started starts no grace, e.g. after a failure of its decode or its split, or a cancellation before its first chunk. For PRIORITY_GRACE (60 s), the GPU takes no chunk of a normal request. The NPU stays in use, except for a combined normal request: it needs the GPU too.
 3. **Normal.** The oldest ready normal request gets its chunks on the slot of its worker, one at a time.
-4. **Background.** The oldest ready background request gets its chunks on the slot of its worker, one at a time.
 
 Details of the rules:
 
-- The order of the classes is priority, normal, background.
-- A request that started keeps its slot until it is complete, against the requests of its class and of the later classes.
-- A request of an earlier rule gets the slot after the chunk that runs. Thus a ready normal request gets the GPU after one chunk of a background request.
-- The scheduler skips a normal or background request that is not ready. An older request that becomes ready later waits.
+- The order of the classes is priority, then normal.
+- A normal request that started keeps its slot until it is complete, against the other normal requests.
+- A priority request gets the slot after the chunk that runs.
+- The scheduler skips a normal request that is not ready. An older request that becomes ready later waits.
 
 Result of the rules: a voice command waits for at most one chunk of another request, and only when no priority request came in the grace time before it.
 
@@ -383,6 +365,29 @@ Result of the rules: a voice command waits for at most one chunk of another requ
   - The window of a chunk after a cut with an overlap starts at the start of that chunk, with its overlap.
 - If there is no silence in the window, the splitter cuts at the maximum length. The next chunk then starts OVERLAP (4 s) before the cut.
 
+**Preprocessing.** With `audio_preprocessing` `true`, each worker gets only the speech parts of each chunk.
+
+- The voice activity detector gives the speech probabilities of the chunk. The splitter gives them for audio that it split. Else the service runs the detector on the chunk.
+- A speech part is a run of speech frames with the hysteresis of the splitter (section 6.2.5). Each part gets PREPROCESS_MARGIN (0.2 s) before and after it, inside the chunk. Parts that touch or overlap become one part.
+- The worker gets the speech parts of the chunk, joined in their order, with no gap.
+- A time map changes each word time and each segment time of the chunk result back to the time of the chunk. The merger thus gets times of the uploaded audio.
+- A chunk with no speech part gets an empty chunk result. No worker runs it.
+- The service applies no noise removal.
+
+**Repetition check.** Each chunk result of a worker whose model has no trait `no_hallucination` gets a check. A repetition is a phrase of REPEAT_WORDS (6) words that occurs more than REPEAT_MAX (3) times. The words are normalized: lowercase and with no punctuation.
+
+- A worker configuration: the first occurrence of each repeated phrase stays. The service removes the other occurrences from the words, the segments and the text of the chunk result. It decodes no chunk again.
+- A combined configuration: see "Combined configuration".
+
+**Combined configuration.** The service merges the two chunk results of each chunk into one chunk result. Then the merger joins the chunks as for a worker configuration.
+
+- A primary chunk result with a repetition is replaced by the guard chunk result.
+- Else the primary text stays. The service removes the primary words in each time range of at least GUARD_GAP (1 s) in which the guard has no word. The range is in the chunk, also at its start and its end. It removes these words also from the segments and the text.
+- The language of the merged chunk result is the language of the primary.
+- Both chunk results need word times. Without the word times of one of them, the primary chunk result stays as it is.
+
+**Decoding.** Whisper uses greedy decoding. The service has no beam search.
+
 **Merge.** The merger joins the chunk results in the order of the chunks. All times of the result are from the start of the audio.
 
 - After a cut at a silence, it joins the texts.
@@ -402,7 +407,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 
 - `identify`: one fingerprint for the whole audio. The result has one speaker. It needs no word times.
 - `diarize`: the provider finds who spoke when. The service uses the word times of the engine to give each speaker their text. Without word times, the status is `not_possible`.
-- Step 9 ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)): with `diarize`, the selection will add a filter for the capability `word_times` right after the filter `language` (section 6.1.2). Like `language`, this filter will never be skipped.
+- Step 9 ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)): with `diarize`, a configuration with a worker that has no capability `word_times` will give `400` `invalid_value` right after the check of `language` (section 6.1.2).
 
 **Persona DB.** For each fingerprint the service calls Persona DB ([DESIGN of Persona DB](https://github.com/npstash/gustaw_persona_db/blob/main/sdd/DESIGN.md), section 6.1.1):
 
@@ -444,7 +449,7 @@ The container gives the stop CONTAINER_STOP_GRACE (30 s) before Docker kills the
 | --- | --- | --- |
 | api | The operations of section 6.1.1 (`main/api.py`, `main/forms.py`, `main/responses.py`) | clients |
 | transcription | Submit a request, its state and progress, its result, cancel (section 6.2.6) | api |
-| selection | The candidates of a configuration, the worker and the class of a request (sections 6.1.2, 6.2.6) | transcription, api |
+| selection | The configuration, the workers and the class of a request (sections 6.1.2, 6.2.6) | transcription, api |
 | decoder | Audio in, a temporary file of decoded audio out (section 6.2.5) | transcription |
 | splitter | Decoded audio in, chunks out (sections 6.1.4, 6.2.5) | transcription |
 | request list | Add a request, the limits, the state of each request (section 6.2.6) | transcription, chunk scheduler |
@@ -501,7 +506,7 @@ A chunk result has these fields. All times are in seconds from the start of the 
 
 #### 6.2.3 Worker pool
 
-The worker pool has one worker for each worker configuration (section 6.1.1). A configuration with open parts has no worker. The functions are coroutines of the event loop of the main process. They do not block the loop: the calls on the pipes and the processes run in threads.
+The worker pool has one worker for each worker configuration (section 6.1.1). A combined configuration has no worker. The functions are coroutines of the event loop of the main process. They do not block the loop: the calls on the pipes and the processes run in threads.
 
 | Function | In | Out |
 | --- | --- | --- |
@@ -670,7 +675,7 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 | `submit` (`async`) | The upload as bytes, `TranscriptionForm` | `RequestHandle` at once, before the decode. Else `InvalidValueError`, `ModelNotFoundError` or `RequestListFullError` |
 | `close` | — | — Cancels each request in the request list. A later `submit` raises `RuntimeError`. |
 
-`TranscriptionForm` has the fields `model`, `preferences` (the text of the field, or none), `language` and `prompt` (each one or none). The api validates the other fields.
+`TranscriptionForm` has the fields `model`, `language` and `prompt` (each one or none), `priority` and `audio_preprocessing` (booleans). The api validates the other fields.
 
 `ScheduledTranscriptionService.from_config` makes the service from the configuration (section 8.2), the decoder, the splitter, the merger, the worker pool and a clock. Each worker configuration must have a worker in the pool, else `ValueError`.
 
@@ -682,7 +687,7 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 | `status` | `RequestState`: `queued`, `running`, `done` or `failed` (section 6.1.1, "Jobs"). A cancelled request keeps its state. |
 | `cancelled` | True after `cancel` of a request that was not done or failed |
 | `chunks_done`, `chunks_total` | The number of chunk results, and the number of chunks or none before the split |
-| `configurations` | A list with one item: the configuration ID of the worker of the request. The api writes it into `model` of the result. |
+| `configurations` | The configuration IDs of the workers of the request: one item, or the primary and the guard. The api writes them into `model` of the result. |
 | `error` | The error of a failed request, or none |
 | `transcript` | The `Transcript` of a done request, or none |
 | `result()` (`async`) | The `Transcript` (section 6.2.5). Else the error of the request, or `RequestCancelledError` after `cancel`. |
@@ -696,8 +701,8 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 
 | Error | Status, `code` | Cause |
 | --- | --- | --- |
-| `InvalidValueError` | `400`, `invalid_value` | An empty `model`, an unknown or empty label, a language that the `languages` of no candidate have |
-| `ModelNotFoundError` | `404`, `model_not_found` | A `model` that is not `auto`, not `default` and not a configuration, or a configuration with no candidate |
+| `InvalidValueError` | `400`, `invalid_value` | An empty `model`, a language that a worker of the configuration does not know, a value of `priority` or `audio_preprocessing` that is not `true` or `false` |
+| `ModelNotFoundError` | `404`, `model_not_found` | A `model` that is not a configuration and not an alias |
 | `RequestListFullError` | `429`, `request_list_full` | A limit of the request list. The field `retry_after_s` is RETRY_AFTER (5 s). |
 | `DecodeFailedError` | `400`, `decode_failed` | `DecodeError` of the decoder |
 | `RequestChunkFailedError` | `500`, `chunk_failed` | `ChunkFailedError` of the worker pool, in the field `cause` |
@@ -708,15 +713,11 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 
 | Function | In | Out |
 | --- | --- | --- |
-| `Catalog.build` | The configurations, the models, DEFAULT_CONFIG, the worker pool | `Catalog`: the configurations, the workers in the order of the file, DEFAULT_CONFIG and the known labels. Else `ValueError` for a worker configuration with no worker in the pool, or with a model with no `traits` or no `max_chunk_s`. Also `ValueError` if `auto` or DEFAULT_CONFIG has no candidate. |
-| `Catalog.candidates` | The value of `model` | The candidates in the order of the file, also an empty list. Else `InvalidValueError` or `ModelNotFoundError` |
-| `Catalog.check_model` | The value of `model` | The candidates, else the errors of `model` of section 6.1.2: `InvalidValueError`, or `ModelNotFoundError` also for no candidate |
-| `parse_preferences` | The text of the field `preferences`, or none, and the known labels | The labels in their order, else `InvalidValueError` |
-| `select` | `Catalog`, the value of `model`, the labels, the language or none, the prompt or none | `Selection`, else `InvalidValueError` or `ModelNotFoundError` in the order of section 6.1.2 |
+| `Catalog.build` | The configurations, the models, the aliases, the worker pool | `Catalog`: the worker configurations, the combined configurations and the aliases. Else `ValueError` for a worker configuration with no worker in the pool, a model of a configuration with no `max_chunk_s`, a combined configuration that does not have exactly one worker with the trait `no_hallucination`, or an alias of an unknown configuration. |
+| `Catalog.configuration` | The value of `model` | The configuration, else `InvalidValueError` (empty) or `ModelNotFoundError` |
+| `select` | `Catalog`, the value of `model`, the language or none, the prompt or none, `priority` | `Selection`, else `InvalidValueError` or `ModelNotFoundError` in the order of section 6.1.2 |
 
-`submit` calls `Catalog.check_model` before `parse_preferences`. Thus the errors of `model` come before the errors of the labels.
-
-A `Worker` has the configuration ID, the engine, the model, the backend, the traits and `max_chunk_s` of the model, and the capabilities and the languages of the worker pool. `Selection` has the fields `model_id` (the value of `model`), `worker`, `request_class` (`priority`, `normal` or `background`) and `max_chunk_s`.
+A `Worker` has the configuration ID, the engine, the model, the backend, the traits and `max_chunk_s` of the model, and the capabilities and the languages of the worker pool. `Selection` has the fields `model_id` (the value of `model`), `configuration_id`, `primary` (a `Worker`), `guard` (a `Worker`, or none for a worker configuration), `request_class` (`priority` or `normal`) and `max_chunk_s`.
 
 **Request list.** `RequestList` of `main/requests.py` holds the requests in the order of acceptance. `add` raises `RequestListFullError` over REQUEST_LIMIT (8) or NON_PRIORITY_REQUEST_LIMIT (4). A request leaves the list when it is done, fails or is cancelled.
 
@@ -731,7 +732,7 @@ A `Worker` has the configuration ID, the engine, the model, the backend, the tra
 
 The transcription asks the scheduler after each change: a request is ready, a chunk ends, a request ends, the grace time ends. A chunk end changes all states first, then the transcription asks the scheduler. The grace time uses a `Clock` of `main/clock.py`. The service uses the clock of the event loop. The tests use a fake clock.
 
-**Chunks.** The transcription reads the audio of a chunk and calls `run` of the worker pool with the worker of the request, the request language and the prompt. Each chunk detects its own language if the request has no language.
+**Chunks.** The transcription reads the audio of a chunk, applies the preprocessing of section 6.1.4 if the request asks for it, and calls `run` of the worker pool with the worker of the request, the request language and the prompt. For a combined request, it calls `run` for the primary and for the guard at the same time. Then it applies the time map, the repetition check and the merge of a combined configuration (section 6.1.4). Each chunk detects its own language if the request has no language.
 
 - A chunk result of an ended request is ignored. The chunk keeps its slot until it ends.
 - After the last chunk result, the merger gives the transcript. With a prompt and a worker with no `prompt` capability, the transcript gets the warning `prompt_ignored`.
@@ -746,8 +747,8 @@ sequenceDiagram
     participant C as Voice client
     participant M as Main process
     participant W as Worker (GPU)
-    C->>M: POST /v1/audio/transcriptions (WAV, preferences)
-    M->>M: selection: priority, one chunk
+    C->>M: POST /v1/audio/transcriptions (WAV, model)
+    M->>M: selection: priority (default), one chunk
     M->>W: chunk (after a chunk that runs, if any)
     W-->>M: text, language, times
     M-->>C: result
@@ -762,7 +763,7 @@ sequenceDiagram
     participant M as Main process
     participant F as ffmpeg
     participant W as Worker
-    C->>M: POST /v1/audio/jobs (file, background)
+    C->>M: POST /v1/audio/jobs (file, model, priority=false)
     M-->>C: 202 job ID
     M->>F: decode
     F-->>M: PCM in a temporary file
@@ -796,30 +797,33 @@ The service uses the first file of this list. The selected file replaces the def
 
 A key that is not known, a missing key or a value of the wrong type stops the service. These also stop the service:
 
-- a configuration with a `model` and no `engine`;
-- a configuration with the ID `auto` or `default`: these IDs are reserved;
-- a model of a configuration with no `traits` or no `max_chunk_s`;
+- a worker configuration with no `engine`, no `model` or no `backend`;
+- a combined configuration that does not name two worker configurations on different backends;
+- a combined configuration whose workers do not have exactly one model with the trait `no_hallucination`;
+- a model of a configuration with no `max_chunk_s`;
 - a model of a parakeet configuration with a `max_chunk_s` above PARAKEET_WINDOW (30 s);
-- the key `runtime_layer_caching` on a configuration with an open part;
-- a configuration file with no worker configuration: `auto` then has no candidate;
-- a DEFAULT_CONFIG that is not an ID of `configurations`;
-- a DEFAULT_CONFIG with no candidate.
+- the key `runtime_layer_caching` on a combined configuration;
+- a configuration file with no worker configuration;
+- an alias with the ID of a configuration, an alias of an unknown configuration, or no alias `default`.
 
 | Key | Content |
 | --- | --- |
 | `server.host`, `server.port` | SERVICE_HOST, SERVICE_PORT |
-| `configurations.<id>` | `engine`, `model` and `backend`, each optional (section 6.1.1). `runtime_layer_caching` (optional, only on a worker configuration): `true` or `false`. It replaces RUNTIME_LAYER_CACHING for this worker. |
-| `models.<name>` | `repo`: the Hugging Face repository. `revision`: a full commit ID of 40 hex digits. `files` (optional): the list of files to download; without it, the download gets the full repository. `traits`: a list of words (section 6.1.2). `max_chunk_s`: the maximum chunk length. A model that no configuration uses needs no `traits` and no `max_chunk_s`. |
+| `configurations.<id>` | A worker configuration: `engine`, `model` and `backend` (section 6.1.1), and `runtime_layer_caching` (optional): `true` or `false`, which replaces RUNTIME_LAYER_CACHING for this worker. A combined configuration: `combine`, a list of two IDs of worker configurations. |
+| `aliases.<alias>` | The ID of a configuration. `default` is required. |
+| `models.<name>` | `repo`: the Hugging Face repository. `revision`: a full commit ID of 40 hex digits. `files` (optional): the list of files to download; without it, the download gets the full repository. `traits` (optional): a list of words; the code reads `no_hallucination`. `max_chunk_s`: the maximum chunk length. A model that no configuration uses needs no `traits` and no `max_chunk_s`. |
 | `models.silero-vad` | The model of the voice activity detector. The key is fixed and required. It has no `traits` and no `max_chunk_s`. |
 | `workers.chunk_timeout_s` | CHUNK_TIMEOUT |
 | `workers.runtime_layer_caching` | RUNTIME_LAYER_CACHING: the OpenVINO model cache of each worker that does not set its own value (section 9.1) |
-| `selection.default_config` | DEFAULT_CONFIG |
 | `requests.limit`, `requests.non_priority_limit`, `requests.retry_after_s` | REQUEST_LIMIT, NON_PRIORITY_REQUEST_LIMIT, RETRY_AFTER |
 | `requests.max_memory_mb`, `requests.priority_memory_reserve_mb` | MAX_REQUEST_MEMORY, PRIORITY_MEMORY_RESERVE. PRIORITY_MEMORY_RESERVE must be less than MAX_REQUEST_MEMORY. |
 | `scheduler.priority_grace_s` | PRIORITY_GRACE |
 | `decode.concurrency`, `decode.max_upload_mb` | DECODE_CONCURRENCY, MAX_UPLOAD |
 | `split.overlap_s`, `split.min_silence_s`, `split.vad_device` | OVERLAP, MIN_SILENCE, VAD_DEVICE |
 | `merge.min_match_words` | MERGE_MIN_MATCH_WORDS |
+| `preprocess.margin_s` | PREPROCESS_MARGIN |
+| `repetition.words`, `repetition.max` | REPEAT_WORDS, REPEAT_MAX |
+| `combine.guard_gap_s` | GUARD_GAP |
 | `jobs.result_ttl_s` | JOB_RESULT_TTL |
 | `speakers.provider`, `speakers.min_sample_s` | SPEAKER_PROVIDER, MIN_SAMPLE_SECONDS |
 | `persona_db.url` | PERSONA_DB_URL |
@@ -974,13 +978,12 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | --- | --- | --- | --- | --- |
 | SERVICE_HOST | `127.0.0.1` | — | `server.host` | Address that the service listens on |
 | SERVICE_PORT | 38445 | — | `server.port` | Port of the service |
-| DEFAULT_CONFIG | `whisper` | — | `selection.default_config` | Configuration of `model=default` |
 | REQUEST_LIMIT | 8 | requests | `requests.limit` | Maximum number of requests in the request list |
 | NON_PRIORITY_REQUEST_LIMIT | 4 | requests | `requests.non_priority_limit` | Maximum number of requests that are not priority requests |
 | RETRY_AFTER | 5 | s | `requests.retry_after_s` | Value of the header `Retry-After` |
 | MAX_REQUEST_MEMORY | 4096 | MB | `requests.max_memory_mb` | Maximum memory of the uploads and the decoded audio of all requests in the request list |
 | PRIORITY_MEMORY_RESERVE | 100 | MB | `requests.priority_memory_reserve_mb` | Part of MAX_REQUEST_MEMORY that only priority requests can use |
-| PRIORITY_GRACE | 60 | s | `scheduler.priority_grace_s` | Time after a priority request in which the GPU takes no other class |
+| PRIORITY_GRACE | 60 | s | `scheduler.priority_grace_s` | Time after a priority request in which the GPU takes no chunk of a normal request |
 | DECODE_CONCURRENCY | 1 | processes | `decode.concurrency` | Maximum number of ffmpeg processes |
 | MAX_UPLOAD | 300 | MB | `decode.max_upload_mb` | Maximum size of an upload |
 | MAX_FIELD | 64 | KiB | — | Maximum size of a text field of the form |
@@ -995,6 +998,10 @@ The decisions are in [ADL.md](ADL.md). This project has no ADR.
 | VAD_SPEECH_THRESHOLD | 0.5 | — | — | Speech probability that starts speech |
 | VAD_SILENCE_THRESHOLD | 0.35 | — | — | Speech probability below which speech ends |
 | MERGE_MIN_MATCH_WORDS | 2 | words | `merge.min_match_words` | Minimum number of matching words for a join after an overlap |
+| PREPROCESS_MARGIN | 0.2 | s | `preprocess.margin_s` | Audio before and after each speech part in the preprocessing |
+| REPEAT_WORDS | 6 | words | `repetition.words` | Length of a phrase for the repetition check |
+| REPEAT_MAX | 3 | — | `repetition.max` | Number of occurrences of a phrase above which it is a repetition |
+| GUARD_GAP | 1 | s | `combine.guard_gap_s` | Minimum time with no guard word in which a combined configuration removes the primary words |
 | CHUNK_TIMEOUT | 300 | s | `workers.chunk_timeout_s` | Maximum time of a worker for one chunk |
 | RUNTIME_LAYER_CACHING | true | — | `workers.runtime_layer_caching` | Use of the OpenVINO model cache (`CACHE_DIR`) by a worker. A worker configuration can replace it. |
 | PARAKEET_WINDOW | 30 | s | — | Static input length of the Parakeet encoder on each backend |
