@@ -132,6 +132,8 @@ The environment variable `GUSTAW_AUDIO_SERVICE_AUDIO_DIR` sets the folder of the
 | `src/gustaw_audio_service/main/openvino_vad.py` | The voice activity detector Silero VAD with OpenVINO. |
 | `src/gustaw_audio_service/main/splitter.py` | The splitter: the cuts of the audio into chunks. |
 | `src/gustaw_audio_service/main/merger.py` | The merger: the transcript from the chunk results. |
+| `src/gustaw_audio_service/main/preprocess.py` | The preprocessing: the speech parts of a chunk, the joined audio and the time map. |
+| `src/gustaw_audio_service/main/chunk_results.py` | The repetition check and the merge of the two chunk results of a combined configuration. |
 | `src/gustaw_audio_service/main/errors.py` | The errors of a request with the HTTP status and the error code of the api. |
 | `src/gustaw_audio_service/main/selection.py` | The selection: the configuration, the workers and the class of a request. |
 | `src/gustaw_audio_service/main/requests.py` | The request list: the accepted requests, their state and the limits. |
