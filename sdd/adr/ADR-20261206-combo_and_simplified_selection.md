@@ -52,6 +52,9 @@ The selection has more parts than its clients use:
 ### Decoding
 
 - Whisper uses greedy decoding. The service has no beam search.
+- Each Whisper chunk result gets a repetition check. A repetition is a phrase of REPEAT_WORDS (6) words that occurs more than REPEAT_MAX (3) times.
+- In a worker configuration, the first occurrence of a repeated phrase stays and the service removes the other occurrences. The service decodes no chunk again.
+- In the combined configuration, the guard replaces a chunk result with a repetition (see "Combined configuration").
 
 ### Selection
 
