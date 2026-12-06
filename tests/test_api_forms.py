@@ -22,7 +22,7 @@ from fake_worker_pool import FakeWorkerPool
 from gustaw_audio_service.config import CombinedConfig, ConfigItem, EngineConfig
 from gustaw_audio_service.main.selection import Catalog
 from gustaw_audio_service.shared import WorkerPoolStoppedError
-from test_selection import MODELS, PARAKEET_CAPABILITIES, WHISPER_CAPABILITIES
+from test_selection import MODELS, B_CAPABILITIES, A_CAPABILITIES
 
 
 def test_parse_fields_gives_the_defaults_and_normalizes_the_values() -> None:
@@ -130,44 +130,44 @@ def test_model_entries_of_the_configurations_and_of_the_aliases() -> None:
     configurations: dict[str, ConfigItem] = {
         item.id: item
         for item in (
-            EngineConfig("whisper-turbo-gpu", "whisper", "turbo", "GPU"),
-            CombinedConfig("combo", ("parakeet-npu", "whisper-turbo-gpu")),
-            EngineConfig("parakeet-npu", "parakeet", "tdt", "NPU"),
+            EngineConfig("a-gpu", "engine-a", "model-a", "GPU"),
+            CombinedConfig("combo", ("b-npu", "a-gpu")),
+            EngineConfig("b-npu", "engine-b", "model-b", "NPU"),
         )
     }
-    aliases = {"parakeet": "parakeet-npu", "default": "whisper-turbo-gpu"}
-    pool = FakeWorkerPool({"whisper-turbo-gpu": WHISPER_CAPABILITIES, "parakeet-npu": PARAKEET_CAPABILITIES})
+    aliases = {"b": "b-npu", "default": "a-gpu"}
+    pool = FakeWorkerPool({"a-gpu": A_CAPABILITIES, "b-npu": B_CAPABILITIES})
     models = model_entries(Catalog.build(configurations, MODELS, aliases, pool), 7)
     data = models["data"]
     assert isinstance(data, list)
     assert [entry["id"] for entry in data if isinstance(entry, dict)] == [
-        "whisper-turbo-gpu",
+        "a-gpu",
         "combo",
-        "parakeet-npu",
-        "parakeet",
+        "b-npu",
+        "b",
         "default",
     ]
     common = {"object": "model", "created": 7, "owned_by": "gustaw_audio_service"}
     assert data[0] == {
-        "id": "whisper-turbo-gpu",
+        "id": "a-gpu",
         **common,
-        "engine": "whisper",
-        "model_name": "turbo",
+        "engine": "engine-a",
+        "model_name": "model-a",
         "backend": "GPU",
         "traits": [],
         "max_chunk_s": 30,
         "capabilities": ["language_detection", "prompt", "word_times"],
     }
-    assert data[1] == {"id": "combo", **common, "primary": "whisper-turbo-gpu", "guard": "parakeet-npu", "max_chunk_s": 20}
+    assert data[1] == {"id": "combo", **common, "primary": "a-gpu", "guard": "b-npu", "max_chunk_s": 20}
     assert data[2] == {
-        "id": "parakeet-npu",
+        "id": "b-npu",
         **common,
-        "engine": "parakeet",
-        "model_name": "tdt",
+        "engine": "engine-b",
+        "model_name": "model-b",
         "backend": "NPU",
         "traits": ["no_hallucination"],
         "max_chunk_s": 20,
         "capabilities": ["word_times"],
     }
-    assert data[3] == {"id": "parakeet", **common, "alias_of": "parakeet-npu"}
-    assert data[4] == {"id": "default", **common, "alias_of": "whisper-turbo-gpu"}
+    assert data[3] == {"id": "b", **common, "alias_of": "b-npu"}
+    assert data[4] == {"id": "default", **common, "alias_of": "a-gpu"}

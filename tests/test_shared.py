@@ -61,9 +61,9 @@ def test_check_audio_accepts_only_float32_mono_with_samples() -> None:
 
 
 def test_chunk_failed_error_has_its_fields() -> None:
-    error = ChunkFailedError("whisper-turbo-gpu", FailureReason.TIMEOUT, "no result", 2)
+    error = ChunkFailedError("a-gpu", FailureReason.TIMEOUT, "no result", 2)
     assert (error.configuration_id, error.reason, error.detail, error.attempts) == (
-        "whisper-turbo-gpu",
+        "a-gpu",
         FailureReason.TIMEOUT,
         "no result",
         2,

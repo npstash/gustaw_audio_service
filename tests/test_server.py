@@ -15,14 +15,14 @@ import pytest
 from fake_pipeline import FakeDecoder, FakeSplitter, upload
 from fake_vad import FakeVad
 from fake_worker_pool import CAPABILITIES, FakeWorkerPool
-from gustaw_audio_service.config import Config, ServerConfig, load_config
+from gustaw_audio_service.config import Config, EngineConfig, ModelSource, ServerConfig, load_config
 from gustaw_audio_service.main.merger import OverlapMerger
 from gustaw_audio_service.main.server import EXIT_FAILURE, EXIT_OK, Components, serve
 from gustaw_audio_service.shared import WorkerLoadError
 
 TEST_TIMEOUT_S: float = 10.0
-TURBO: str = "whisper-turbo-gpu"
-LARGE: str = "whisper-large-v3-gpu"
+A_GPU: str = "a-gpu"
+A2_GPU: str = "a2-gpu"
 
 
 class FailingPool(FakeWorkerPool):
@@ -30,16 +30,31 @@ class FailingPool(FakeWorkerPool):
 
     async def start(self) -> None:
         self.stopped = True
-        raise WorkerLoadError(TURBO, "fake load failure")
+        raise WorkerLoadError(A_GPU, "fake load failure")
 
 
 def _config() -> Config:
-    # Port 0: the system selects a free port. The fake worker pool has only the Whisper workers.
+    """Return the default file with port 0 and only the two workers of the fake worker pool.
+
+    Port 0: the system selects a free port.
+    """
     base = load_config()
-    whisper = {key: item for key, item in base.worker_configurations.items() if item.engine == "whisper"}
-    aliases = {"whisper": TURBO, "default": TURBO}
+    configurations = {
+        A_GPU: EngineConfig(A_GPU, "engine-a", "model-a", "GPU"),
+        A2_GPU: EngineConfig(A2_GPU, "engine-a", "model-a2", "GPU"),
+    }
+    models = {
+        **base.models,
+        "model-a": ModelSource("model-a", "test/model-a", "1" * 40, None, (), 30),
+        "model-a2": ModelSource("model-a2", "test/model-a2", "2" * 40, None, (), 30),
+    }
+    aliases = {"a": A_GPU, "default": A_GPU}
     return dataclasses.replace(
-        base, server=ServerConfig(host="127.0.0.1", port=0), configurations=whisper, aliases=aliases
+        base,
+        server=ServerConfig(host="127.0.0.1", port=0),
+        configurations=configurations,
+        models=models,
+        aliases=aliases,
     )
 
 
@@ -54,7 +69,7 @@ def _components(tmp_path: Path, pool: FakeWorkerPool, loads: list[str], fail_vad
 
 def test_serve_opens_after_the_load_and_stops_cleanly(tmp_path: Path) -> None:
     async def main() -> None:
-        pool = FakeWorkerPool({TURBO: CAPABILITIES, LARGE: CAPABILITIES})
+        pool = FakeWorkerPool({A_GPU: CAPABILITIES, A2_GPU: CAPABILITIES})
         loads: list[str] = []
         stop = asyncio.Event()
         addresses: asyncio.Future[Sequence[str]] = asyncio.get_running_loop().create_future()
@@ -69,10 +84,10 @@ def test_serve_opens_after_the_load_and_stops_cleanly(tmp_path: Path) -> None:
         async with aiohttp.ClientSession() as session:
             async with session.get(f"{base}/v1/models") as response:
                 assert response.status == 200
-                assert [entry["id"] for entry in (await response.json())["data"]] == [TURBO, LARGE, "whisper", "default"]
+                assert [entry["id"] for entry in (await response.json())["data"]] == [A_GPU, A2_GPU, "a", "default"]
             form = aiohttp.FormData()
             form.add_field("file", upload(1), filename="a.wav")
-            form.add_field("model", TURBO)
+            form.add_field("model", A_GPU)
             waiting = asyncio.create_task(session.post(f"{base}/v1/audio/transcriptions", data=form))
             while not pool.running():
                 await asyncio.sleep(0.001)
@@ -89,7 +104,7 @@ def test_serve_opens_after_the_load_and_stops_cleanly(tmp_path: Path) -> None:
 
 def test_serve_does_not_open_when_the_stop_comes_during_the_load(tmp_path: Path) -> None:
     async def main() -> None:
-        pool = FakeWorkerPool({TURBO: CAPABILITIES})
+        pool = FakeWorkerPool({A_GPU: CAPABILITIES})
         stop = asyncio.Event()
         loads: list[str] = []
         loop = asyncio.get_running_loop()
@@ -114,7 +129,7 @@ def test_serve_stops_with_an_error_when_a_model_does_not_load(
     tmp_path: Path, failure: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     async def main() -> None:
-        pool = FailingPool({TURBO: CAPABILITIES}) if failure == "pool" else FakeWorkerPool({TURBO: CAPABILITIES})
+        pool = FailingPool({A_GPU: CAPABILITIES}) if failure == "pool" else FakeWorkerPool({A_GPU: CAPABILITIES})
         loads: list[str] = []
         components = _components(tmp_path, pool, loads, fail_vad=failure == "vad")
 

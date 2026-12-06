@@ -1,4 +1,4 @@
-"""Tests of the voice activity detector with the real model silero-vad on the CPU.
+"""Tests of the voice activity detector with the real model VAD_MODEL of the configuration on VAD_DEVICE.
 
 The mark target deselects them by default (pytest.ini). Run them with the model in the models
 folder (./run.sh download): ./run.sh test -m target_vad_model

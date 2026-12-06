@@ -150,12 +150,12 @@ def test_default_config_has_the_design_configurations() -> None:
         "silero-vad": ((), None),
     }
     assert {name: (model.traits, model.max_chunk_s) for name, model in config.models.items()} == models
-    parakeet = config.models["parakeet-tdt-0.6b-v3"]
-    assert (parakeet.repo, parakeet.revision) == (
+    guard_model = config.models["parakeet-tdt-0.6b-v3"]
+    assert (guard_model.repo, guard_model.revision) == (
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
         "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
     )
-    assert parakeet.files == (
+    assert guard_model.files == (
         "encoder-model.onnx",
         "encoder-model.onnx.data",
         "decoder_joint-model.onnx",
