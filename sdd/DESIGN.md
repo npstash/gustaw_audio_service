@@ -45,7 +45,7 @@ One Docker container with several processes.
 flowchart TD
     C[Client] -->|HTTP, OpenAI transcription API| M
     subgraph S[Audio service container]
-        M[Main process<br/><i>Python, aiohttp</i>] -->|chunks and results, pipes| W1[Worker: Whisper turbo, GPU]
+        M[Main process<br/><i>Python, aiohttp, OpenVINO</i><br/>API, decode, split, preprocessing,<br/>scheduling, repetition check, merge] -->|chunks and results, pipes| W1[Worker: Whisper turbo, GPU]
         M --> W2[Worker: Whisper large-v3, GPU]
         M --> W3[Worker: Parakeet, GPU]
         M --> W4[Worker: Parakeet, NPU]
@@ -56,7 +56,7 @@ flowchart TD
     M -->|HTTP| P[Persona DB]
 ```
 
-- **Main process:** the API, the decode, the split into chunks, the request list, the chunk scheduler, the merge of the chunk results, the speaker step.
+- **Main process:** the API, the decode, the voice activity detector, the split into chunks, the preprocessing of each chunk, the request list, the chunk scheduler, the repetition check, the merge of the two chunk results of a combined configuration, the merge of the chunk results, the speaker step. Section 5.1 describes its components.
 - **Worker:** one process for each worker configuration (section 6.1.1). It holds one loaded model and transcribes one chunk at a time.
 - **ffmpeg:** changes an upload to 16 kHz mono PCM.
 - **Models folder:** the downloaded models and the compile caches of OpenVINO. It is in the cache folder, a host folder (section 9.1).
@@ -83,9 +83,14 @@ flowchart TD
         API --> DEC[decoder]
         API --> RL[request list]
         DEC --> SPL[splitter]
+        SPL -->|audio longer than max_chunk_s| VAD[voice activity detector]
+        SPL -->|chunks, speech probabilities| PRE[preprocessing]
+        PRE -->|speech probabilities of a chunk| VAD
+        PRE -->|joined speech parts| WP
         RL --> SCH[chunk scheduler]
         SCH --> WP[worker pool]
-        WP --> MRG[merger]
+        WP -->|chunk results, time map| CR[chunk results]
+        CR -->|one chunk result for each chunk| MRG[merger]
         MRG --> SPK[speakers]
         SPK --> PC[persona client]
         API --> JOBS[job store]
@@ -93,6 +98,8 @@ flowchart TD
         TR --> SEL
         TR --> RL
         TR --> DEC
+        TR --> PRE
+        TR --> CR
     end
 ```
 
@@ -100,6 +107,9 @@ flowchart TD
 - **selection:** finds the configuration and the class of a request from `model`, `language` and `priority` (section 6.1.2).
 - **decoder:** runs ffmpeg and writes the decoded audio to a temporary file.
 - **splitter:** cuts the audio into chunks (section 6.1.4).
+- **voice activity detector:** the speech probabilities of audio, for the splitter and the preprocessing (section 6.2.5).
+- **preprocessing:** finds the speech parts of each chunk, joins them for the workers, and maps the times of each chunk result back to the chunk (section 6.1.4, flow in section 7.3).
+- **chunk results:** the repetition check of a chunk result, and the merge of the two chunk results of a combined configuration into one chunk result (section 6.1.4).
 - **request list:** holds the accepted requests and applies the limits.
 - **chunk scheduler:** decides which request gets its next chunk on a free slot (section 6.1.3).
 - **worker pool:** starts the worker processes, sends chunks, gets results, starts a worker again after a failure, runs a failed chunk again one time (section 6.2.3).
@@ -107,7 +117,7 @@ flowchart TD
 - **speakers:** the speaker provider and the build of the dialogue (section 6.1.5).
 - **persona client:** the calls to Persona DB.
 - **job store:** the jobs and their results, in memory.
-- **transcription:** the owner of each request from its acceptance to its result: selection, request list, decode, split, chunk scheduler, worker pool, merge (section 6.2.6).
+- **transcription:** the owner of each request from its acceptance to its result: selection, request list, decode, split, preprocessing, chunk scheduler, worker pool, chunk results, merge (section 6.2.6).
 
 ### 5.2 Worker
 
@@ -367,7 +377,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
   - The window of a chunk after a cut with an overlap starts at the start of that chunk, with its overlap.
 - If there is no silence in the window, the splitter cuts at the maximum length. The next chunk then starts OVERLAP (4 s) before the cut.
 
-**Preprocessing.** With `audio_preprocessing` `true`, each worker gets only the speech parts of each chunk.
+**Preprocessing.** With `audio_preprocessing` `true`, each worker gets only the speech parts of each chunk. Section 7.3 shows the flow.
 
 - The voice activity detector gives the speech probabilities of the chunk. The splitter gives them for audio that it split. Else the service runs the detector on the chunk, in a thread.
 - The service finds the speech parts of each chunk after the split. The request is ready after this step.
@@ -458,6 +468,9 @@ The container gives the stop CONTAINER_STOP_GRACE (30 s) before Docker kills the
 | selection | The configuration, the workers and the class of a request (sections 6.1.2, 6.2.6) | transcription, api |
 | decoder | Audio in, a temporary file of decoded audio out (section 6.2.5) | transcription |
 | splitter | Decoded audio in, chunks out (sections 6.1.4, 6.2.5) | transcription |
+| voice activity detector | Audio in, speech probabilities out (section 6.2.5) | splitter, transcription |
+| preprocessing | The speech parts of a chunk, the joined audio and the time map (section 6.1.4, `main/preprocess.py`) | transcription |
+| chunk results | The repetition check and the merge of a combined configuration (section 6.1.4, `main/chunk_results.py`) | transcription |
 | request list | Add a request, the limits, the state of each request (section 6.2.6) | transcription, chunk scheduler |
 | chunk scheduler | The request of the next chunk on a free slot (sections 6.1.3, 6.2.6) | transcription |
 | worker pool | Start the workers, the capabilities and languages, run a chunk on a worker, restart a worker, stop (section 6.2.3) | transcription, api |
@@ -665,7 +678,7 @@ The splitter finds the silences with a hysteresis of the defaults of `get_speech
 **Use by the request owner.** The transcription (section 6.2.6) does these steps for each request:
 
 1. `decode` the upload with the maximum number of samples of the request. `DecodeError` gives `400` `decode_failed`. `AudioLimitError` gives `413` `request_memory_exceeded`.
-2. `split` the audio with `max_chunk_s` of the configuration. With `audio_preprocessing`, find the speech parts of each chunk (section 6.1.4).
+2. `split` the audio with `max_chunk_s` of the configuration. With `audio_preprocessing`, find the speech parts of each chunk (sections 6.1.4 and 7.3).
 3. For each chunk in the order of the audio, `read` its audio and give it to `run` of the worker pool (section 6.2.3).
 4. `merge` the chunk results in the order of the chunks.
 5. `close` the audio in each case.
@@ -781,6 +794,48 @@ sequenceDiagram
     M->>M: merge
     C->>M: GET /v1/audio/jobs/{id}
     M-->>C: done, result
+```
+
+### 7.3 Preprocessing of a chunk
+
+The flow for a request with `audio_preprocessing` `true` (section 6.1.4, "Preprocessing").
+
+```mermaid
+sequenceDiagram
+    participant T as Transcription
+    participant S as Splitter
+    participant V as Voice activity detector
+    participant P as Preprocessing
+    participant W as Worker pool
+    participant R as Chunk results
+    T->>S: split(audio, max_chunk_s)
+    opt audio longer than max_chunk_s
+        S->>V: speech probabilities of the full audio (thread)
+    end
+    S-->>T: chunks, speech probabilities or none
+    loop each chunk
+        opt the splitter gave no speech probabilities
+            T->>V: speech probabilities of the chunk (thread)
+        end
+        T->>P: speech parts in the chunk, with PREPROCESS_MARGIN
+        P-->>T: speech parts of the chunk
+    end
+    Note over T: The request is ready.
+    loop each chunk, in the order of the audio
+        alt no speech part
+            T->>T: empty chunk result; no worker, no slot
+        else speech parts
+            T->>P: join the speech parts
+            P-->>T: joined audio, time map
+            T->>W: run(joined audio) on each worker of the request
+            W-->>T: chunk results, times of the joined audio
+            T->>P: apply the time map
+            P-->>T: chunk results, times of the chunk
+            T->>R: repetition check, merge of a combined configuration
+            R-->>T: one chunk result
+        end
+    end
+    T->>T: merger: the transcript
 ```
 
 ## 8. Data model
