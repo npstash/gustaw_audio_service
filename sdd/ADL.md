@@ -158,3 +158,4 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261205-06 Nestor de327d38fd36 A request that is not a priority request can use MAX_REQUEST_MEMORY less PRIORITY_MEMORY_RESERVE
 - 20261205-07 Opus-5.5 de327d38fd36 An upload over the free memory of its class, or decoded audio over the free memory less the upload, gives 413 request_memory_exceeded; this replaces audio_too_long
 - 20261205-08 Nestor de327d38fd36 The container has a memory limit of 20 GiB and no swap
+- 20261206-01 Nestor a783fb5184da The configuration whisper-turbo-parakeet-combo, the request fields audio_preprocessing and priority, aliases in place of open configurations and labels, greedy decoding with a repetition check (ADR-20261206-combo_and_simplified_selection)

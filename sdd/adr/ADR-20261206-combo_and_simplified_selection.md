@@ -1,9 +1,9 @@
 # ADR-20261206-combo_and_simplified_selection: Combined Whisper and Parakeet configuration, audio preprocessing, and a simpler selection
 
-- ADL entry: n/a
+- ADL entry: `20261206-01` in [ADL.md](../ADL.md)
 - Name: Nestor
-- Commit: 694748be9369
-- Status: Proposed
+- Commit: a783fb5184da
+- Status: Accepted
 
 ## Context
 
