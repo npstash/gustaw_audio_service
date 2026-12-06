@@ -43,7 +43,7 @@ from gustaw_audio_service.worker.messages import (
 )
 from gustaw_audio_service.worker.process import WorkerSpec, worker_main
 
-# A chunk runs at most this number of times: the first run and one retry on a new worker.
+# CHUNK_ATTEMPTS: a chunk runs at most this number of times: the first run and one retry on a new worker.
 CHUNK_ATTEMPTS: int = 2
 # WORKER_STOP_GRACE (DESIGN, section 12): the time for a worker to end after Shutdown, then after SIGTERM.
 WORKER_STOP_GRACE_S: float = 5.0

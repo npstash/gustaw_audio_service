@@ -13,7 +13,6 @@ from gustaw_audio_service.config import (
     CONFIG_FOLDER,
     CombinedConfig,
     DEFAULT_CONFIG_PATH,
-    VAD_MODEL,
     Config,
     ConfigError,
     load_config,
@@ -24,6 +23,9 @@ from gustaw_audio_service.config import (
 from gustaw_audio_service.worker.engine import EngineProvider
 
 Data = dict[str, object]
+
+# The key of the model of the voice activity detector in the test data.
+VAD_TEST_MODEL: str = "vad-model"
 
 
 def _default_data() -> Data:
@@ -52,8 +54,11 @@ def _test_data() -> Data:
     }
     data["aliases"] = {"a": "a-gpu", "b": "b-gpu", "default": "a-gpu"}
     models = _section(data, "models")
-    vad = models[VAD_MODEL]
+    vad_key = _section(data, "split")["vad_model"]
+    assert isinstance(vad_key, str)
+    vad = models[vad_key]
     models.clear()
+    _section(data, "split")["vad_model"] = VAD_TEST_MODEL
     models.update(
         {
             "model-a": {"repo": "test/model-a", "revision": "1" * 40, "max_chunk_s": 30},
@@ -64,7 +69,7 @@ def _test_data() -> Data:
                 "traits": ["no_hallucination"],
                 "max_chunk_s": fake_engine.CHUNK_LIMIT_S,
             },
-            VAD_MODEL: vad,
+            VAD_TEST_MODEL: vad,
         }
     )
     return data
@@ -142,7 +147,7 @@ def test_default_config_has_the_design_configurations() -> None:
         "whisper-large-v3-turbo": ((), 30),
         "whisper-large-v3": ((), 30),
         "parakeet-tdt-0.6b-v3": (("no_hallucination",), 30),
-        VAD_MODEL: ((), None),
+        "silero-vad": ((), None),
     }
     assert {name: (model.traits, model.max_chunk_s) for name, model in config.models.items()} == models
     parakeet = config.models["parakeet-tdt-0.6b-v3"]
@@ -161,9 +166,9 @@ def test_default_config_has_the_design_configurations() -> None:
 
 def test_default_config_pins_each_model_to_a_commit() -> None:
     config = load_config()
-    assert VAD_MODEL in config.models
-    assert config.models[VAD_MODEL].repo == "istupakov/silero-vad-onnx"
-    assert config.models[VAD_MODEL].files == ("silero_vad_op18_ifless.onnx",)
+    assert config.split.vad_model == "silero-vad"
+    assert config.models["silero-vad"].repo == "istupakov/silero-vad-onnx"
+    assert config.models["silero-vad"].files == ("silero_vad_op18_ifless.onnx",)
     for model in config.models.values():
         assert len(model.revision) == 40
         int(model.revision, 16)
@@ -358,11 +363,15 @@ def _break_short_revision(data: Data) -> None:
 
 
 def _break_missing_vad(data: Data) -> None:
-    del _section(data, "models")[VAD_MODEL]
+    del _section(data, "models")[VAD_TEST_MODEL]
+
+
+def _break_missing_vad_model_key(data: Data) -> None:
+    del _section(data, "split")["vad_model"]
 
 
 def _break_files_type(data: Data) -> None:
-    _section(data, "models", VAD_MODEL)["files"] = "silero_vad_op18_ifless.onnx"
+    _section(data, "models", VAD_TEST_MODEL)["files"] = "model.onnx"
 
 
 def _break_unknown_section_selection(data: Data) -> None:
@@ -488,6 +497,7 @@ BREAKS: list[Callable[[Data], None]] = [
     _break_missing_combine,
     _break_short_revision,
     _break_missing_vad,
+    _break_missing_vad_model_key,
     _break_files_type,
     _break_unknown_section_selection,
     _break_configuration_with_only_the_engine,

@@ -74,7 +74,7 @@ models:
       - config.json
     traits: [no_hallucination]
     max_chunk_s: 30
-  # The voice activity detector: Silero VAD v6.2 in the if-less ONNX format (opset 18). The key is fixed.
+  # The voice activity detector of split.vad_model: Silero VAD v6.2 in the if-less ONNX format (opset 18).
   # The file is the same as silero_vad_op18_ifless.onnx of the release v6.2.3 of snakers4/silero-vad.
   silero-vad:
     repo: istupakov/silero-vad-onnx
@@ -104,6 +104,7 @@ split:
   overlap_s: 4             # OVERLAP
   min_silence_s: 0.3       # MIN_SILENCE
   vad_device: CPU          # VAD_DEVICE
+  vad_model: silero-vad    # VAD_MODEL: a key of models
 
 merge:
   min_match_words: 2       # MERGE_MIN_MATCH_WORDS

@@ -26,12 +26,10 @@ DEFAULT_CONFIG_PATH: Path = PROJECT_DIR / "config" / "config.yaml"
 CONFIG_FOLDER: str = "gustaw_audio_service"
 CONFIG_FILE: str = "config.yaml"
 
-# The alias that a request with no other choice uses. The configuration file must have it.
+# DEFAULT_ALIAS: the alias that the configuration file must have.
 DEFAULT_ALIAS: str = "default"
-# The trait of a model that writes no text in silence and no repetitions. The code reads it.
+# NO_HALLUCINATION: the trait of a model that writes no text in silence and no repetitions. The code reads it.
 NO_HALLUCINATION: str = "no_hallucination"
-# The key in "models" of the voice activity detector.
-VAD_MODEL: str = "silero-vad"
 # The bytes of one MB of the configuration file.
 BYTES_PER_MB: int = 1024 * 1024
 
@@ -150,6 +148,8 @@ class SplitConfig:
     overlap_s: float
     min_silence_s: float
     vad_device: str
+    # VAD_MODEL: the key in models of the voice activity detector.
+    vad_model: str
 
 
 @dataclass(frozen=True)
@@ -413,8 +413,6 @@ def parse_config(data: object) -> Config:
     models_section = root.section("models")
     models = {name: _model(name, models_section.section(name)) for name in models_section.keys()}
     models_section.close()
-    if VAD_MODEL not in models:
-        raise ConfigError(f"models.{VAD_MODEL}: missing (the voice activity detector)")
 
     engines_section = root.section("engines")
     engines = {name: _engine(name, engines_section.section(name)) for name in engines_section.keys()}
@@ -479,8 +477,11 @@ def parse_config(data: object) -> Config:
         overlap_s=split_section.number("overlap_s"),
         min_silence_s=split_section.number("min_silence_s"),
         vad_device=split_section.string("vad_device"),
+        vad_model=split_section.string("vad_model"),
     )
     split_section.close()
+    if split.vad_model not in models:
+        raise ConfigError(f"split.vad_model: {split.vad_model!r} is not a key of models")
 
     merge_section = root.section("merge")
     merge = MergeConfig(min_match_words=merge_section.integer("min_match_words"))

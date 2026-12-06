@@ -30,9 +30,9 @@ from gustaw_audio_service.shared import SAMPLE_RATE
 
 # The suffix of a temporary input file for ffmpeg.
 UPLOAD_SUFFIX: str = ".upload"
-# The maximum number of characters of the error output of ffmpeg in a DecodeError.
+# DECODE_ERROR_DETAIL: the maximum number of characters of the error output of ffmpeg in a DecodeError.
 ERROR_DETAIL_CHARS: int = 500
-# The samples over max_samples that ffmpeg decodes: more than max_samples samples show that the audio is longer.
+# DECODE_LIMIT_MARGIN: the samples over max_samples that ffmpeg decodes: more than max_samples samples show that the audio is longer.
 # Some samples more than one keep this true when ffmpeg rounds the time limit.
 LIMIT_EXTRA_SAMPLES: int = 160
 # The full scale of 16-bit PCM.

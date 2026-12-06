@@ -198,7 +198,7 @@ A function that the worker of the request does not support is not an error. The 
 | `speakers` | no | Only on request. A list. Each entry has a label of this result (`S1`), `identity` (the ID in Persona DB, or `null`), `metadata` (or `null`) and `score`. |
 | `dialogue` | no | Only for `diarize`. A list of turns. Each turn has `speaker`, `start`, `end` and `text`. |
 
-The result has no word list. The service uses word times only inside. Each time of the result has three decimals.
+The result has no word list. The service uses word times only inside. Each time of the result has TIME_DECIMALS (3) decimals.
 
 **Errors.**
 
@@ -221,7 +221,7 @@ The result has no word list. The service uses word times only inside. Each time 
 
 **Failures.** A worker fails a chunk when it ends, gives an error, or gives no result in CHUNK_TIMEOUT (300 s). After the timeout, the worker pool stops the worker.
 
-- The service starts the worker again and runs the chunk again, one time. The chunk runs on the new worker before each other chunk of that worker.
+- The service starts the worker again and runs the chunk again, one time: a chunk runs at most CHUNK_ATTEMPTS (2) times. The chunk runs on the new worker before each other chunk of that worker.
 - If the chunk fails again, a synchronous request gets `500` with the error form. A job gets the state `failed`, with the error. The other chunks of the request are not run.
 - The other requests continue. A request of the same worker waits for the new worker.
 - If the new worker does not load its model, each other ready request of that worker fails with the same error. A request that decodes and the requests of other workers continue. A request never moves to another worker.
@@ -254,8 +254,8 @@ The result has no word list. The service uses word times only inside. Each time 
 **Configurations.** A configuration is a worker configuration or a combined configuration.
 
 - A worker configuration fixes the engine, the model and the backend. It is one worker process.
-- A combined configuration names two worker configurations on different backends. The model of one of them has the trait `no_hallucination`: this worker is the guard. The other worker is the primary. A combined configuration has no worker of its own (section 6.1.4, "Combined configuration").
-- An alias is a name of a configuration. The configuration file gives the aliases. The alias `default` is required.
+- A combined configuration names two worker configurations on different backends. The model of one of them has the trait NO_HALLUCINATION (`no_hallucination`): this worker is the guard. The other worker is the primary. A combined configuration has no worker of its own (section 6.1.4, "Combined configuration").
+- An alias is a name of a configuration. The configuration file gives the aliases. The alias DEFAULT_ALIAS (`default`) is required.
 
 The model of a worker has `traits` and `max_chunk_s` (section 8.2). The code reads the traits and the facts of the engine providers (section 6.2.2). It uses no engine name and no model name. A worker has these properties:
 
@@ -371,7 +371,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 - The decoded audio goes to a temporary file: raw float32 little-endian PCM, 16 kHz, mono. The service deletes the file when the request ends.
 - A WAV upload with 16 kHz mono 16-bit PCM skips ffmpeg. The main process changes its samples to the same file format.
 - If ffmpeg cannot read the upload, the request gets `400` with the code `decode_failed`. An upload with no audio samples gets the same answer.
-- The decode gets a maximum number of samples: the free memory of the request less its upload (section 6.1.3). ffmpeg gets a time limit a little longer than this number of samples. The WAV fast path compares the number of samples before it writes the file.
+- The decode gets a maximum number of samples: the free memory of the request less its upload (section 6.1.3). ffmpeg gets a time limit of this number of samples and DECODE_LIMIT_MARGIN (160 samples). The WAV fast path compares the number of samples before it writes the file.
 - A request enters the request list at once. Its chunks are ready for the scheduler after the decode.
 
 **Split.** The maximum chunk length is the maximum chunk length of the configuration (section 6.1.2).
@@ -394,7 +394,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 - A chunk with no speech part gets an empty chunk result: no text, no language, no segments and an empty word list. No worker runs it, and it uses no slot. A request whose other chunks have no speech part completes at once, also in the grace time.
 - The service applies no noise removal.
 
-**Repetition check.** Each chunk result of a worker whose model has no trait `no_hallucination` gets a check. A repetition is a phrase of REPEAT_WORDS (6) words that occurs more than REPEAT_MAX (3) times. The words are normalized: lowercase and with no punctuation.
+**Repetition check.** Each chunk result of a worker whose model has no trait NO_HALLUCINATION (`no_hallucination`) gets a check. A repetition is a phrase of REPEAT_WORDS (6) words that occurs more than REPEAT_MAX (3) times. The words are normalized: lowercase and with no punctuation.
 
 - The check counts only occurrences that do not overlap, from left to right.
 - A word of only punctuation is not a word of a phrase. It goes with the occurrence before it.
@@ -611,7 +611,7 @@ The interfaces are abstract classes in the modules `main/decoder.py`, `main/spli
 - For ffmpeg, the decoder first writes the upload into a temporary input file in the same folder. ffmpeg decodes the first audio stream. It mixes the channels to their mean. The decoder deletes the input file after ffmpeg.
 - DECODE_CONCURRENCY (1) limits only the ffmpeg processes. The fast path does not wait for them.
 - A cancelled call kills ffmpeg and deletes the files of the call.
-- `DecodeError` has the field `detail`: the exit code and the end of the error output of ffmpeg, or "no audio samples". The api answers `400` `decode_failed`.
+- `DecodeError` has the field `detail`: the exit code and the last DECODE_ERROR_DETAIL (500 characters) of the error output of ffmpeg, or "no audio samples". The api answers `400` `decode_failed`.
 - Other errors, e.g. no ffmpeg program, are not `DecodeError`.
 
 `DecodedAudio` owns the temporary file of one request.
@@ -646,7 +646,7 @@ A `Chunk` has these fields. The positions are sample indices from the start of t
 
 The properties `start_s`, `end_s`, `overlap_s` and `duration_s` give the same values in seconds.
 
-**Voice activity detector.** The interface has one function. `OpenVinoVad` implements it with the model `silero-vad`. The tests use a fake.
+**Voice activity detector.** The interface has one function. `OpenVinoVad` implements it with the model VAD_MODEL (`silero-vad`) of the configuration: the file `silero_vad_op18_ifless.onnx` of Silero VAD v6.2. The tests use a fake.
 
 | Function | In | Out |
 | --- | --- | --- |
@@ -878,6 +878,7 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 - a model of a worker configuration with a `max_chunk_s` above the chunk limit of its engine provider;
 - the key `runtime_layer_caching` on a combined configuration;
 - a configuration file with no worker configuration;
+- a VAD_MODEL that is not a key of `models`;
 - an alias with the ID of a configuration, an alias of an unknown configuration, or no alias `default`.
 
 | Key | Content |
@@ -887,14 +888,13 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 | `configurations.<id>` | A worker configuration: `engine` (a key of `engines`), `model` and `backend` (section 6.1.1), and `runtime_layer_caching` (optional): `true` or `false`, which replaces RUNTIME_LAYER_CACHING for this worker. A combined configuration: `combine`, a list of two IDs of worker configurations. |
 | `aliases.<alias>` | The ID of a configuration. `default` is required. |
 | `models.<name>` | `repo`: the Hugging Face repository. `revision`: a full commit ID of 40 hex digits. `files` (optional): the list of files to download; without it, the download gets the full repository. `traits` (optional): a list of words; the code reads `no_hallucination`. `max_chunk_s`: the maximum chunk length. A model that no configuration uses needs no `traits` and no `max_chunk_s`. |
-| `models.silero-vad` | The model of the voice activity detector. The key is fixed and required. It has no `traits` and no `max_chunk_s`. |
 | `workers.chunk_timeout_s` | CHUNK_TIMEOUT |
 | `workers.runtime_layer_caching` | RUNTIME_LAYER_CACHING: the OpenVINO model cache of each worker that does not set its own value (section 9.1) |
 | `requests.limit`, `requests.non_priority_limit`, `requests.retry_after_s` | REQUEST_LIMIT, NON_PRIORITY_REQUEST_LIMIT, RETRY_AFTER |
 | `requests.max_memory_mb`, `requests.priority_memory_reserve_mb` | MAX_REQUEST_MEMORY, PRIORITY_MEMORY_RESERVE. PRIORITY_MEMORY_RESERVE must be less than MAX_REQUEST_MEMORY. |
 | `scheduler.priority_grace_s` | PRIORITY_GRACE |
 | `decode.concurrency`, `decode.max_upload_mb` | DECODE_CONCURRENCY, MAX_UPLOAD |
-| `split.overlap_s`, `split.min_silence_s`, `split.vad_device` | OVERLAP, MIN_SILENCE, VAD_DEVICE |
+| `split.overlap_s`, `split.min_silence_s`, `split.vad_device`, `split.vad_model` | OVERLAP, MIN_SILENCE, VAD_DEVICE, VAD_MODEL |
 | `merge.min_match_words` | MERGE_MIN_MATCH_WORDS |
 | `preprocess.margin_s` | PREPROCESS_MARGIN |
 | `repetition.words`, `repetition.max` | REPEAT_WORDS, REPEAT_MAX |
@@ -1063,15 +1063,23 @@ The decisions are in [ADL.md](ADL.md). The ADRs are in [adr/](adr/).
 | MAX_UPLOAD | 300 | MB | `decode.max_upload_mb` | Maximum size of an upload |
 | MAX_FIELD | 64 | KiB | — | Maximum size of a text field of the form |
 | FORM_OVERHEAD | 1 | MiB | — | Size of the body above MAX_UPLOAD for the other fields of the form |
+| FORM_READ_CHUNK | 64 | KiB | — | Size of one read of a part of the form |
 | SHUTDOWN_TIMEOUT | 10 | s | — | Maximum wait for the handlers after SIGTERM |
 | CONTAINER_STOP_GRACE | 30 | s | — | Time between SIGTERM and SIGKILL of the container (`stop_grace_period` of `compose.yaml`) |
 | OVERLAP | 4 | s | `split.overlap_s` | Overlap of two chunks after a cut with no silence |
 | MIN_SILENCE | 0.3 | s | `split.min_silence_s` | Minimum length of a pause that the splitter can cut at |
 | VAD_DEVICE | `CPU` | — | `split.vad_device` | OpenVINO device of the voice activity detector |
+| VAD_MODEL | `silero-vad` | — | `split.vad_model` | Key in `models` of the model of the voice activity detector |
 | VAD_FRAME | 512 | samples | — | New samples in each frame of the voice activity detector |
 | VAD_CONTEXT | 64 | samples | — | Samples of the frame before in front of each frame of the voice activity detector |
 | VAD_SPEECH_THRESHOLD | 0.5 | — | — | Speech probability that starts speech |
 | VAD_SILENCE_THRESHOLD | 0.35 | — | — | Speech probability below which speech ends |
+| SAMPLE_RATE | 16000 | Hz | — | Sample rate of the decoded audio and of each chunk (mono float32) |
+| DECODE_LIMIT_MARGIN | 160 | samples | — | Samples above the maximum number of samples in the time limit of ffmpeg |
+| DECODE_ERROR_DETAIL | 500 | characters | — | Maximum length of the end of the error output of ffmpeg in `DecodeError` |
+| TIME_DECIMALS | 3 | decimals | — | Decimals of each time of a result |
+| DEFAULT_ALIAS | `default` | — | — | Name of the alias that the configuration file must have |
+| NO_HALLUCINATION | `no_hallucination` | — | — | Trait of a model that writes no text in silence and no repetitions: the guard of a combined configuration, and no repetition check |
 | MERGE_MIN_MATCH_WORDS | 2 | words | `merge.min_match_words` | Minimum number of matching words for a join after an overlap |
 | PREPROCESS_MARGIN | 0.2 | s | `preprocess.margin_s` | Audio before and after each speech part in the preprocessing |
 | REPEAT_WORDS | 6 | words | `repetition.words` | Length of a phrase for the repetition check |
@@ -1084,6 +1092,7 @@ The decisions are in [ADL.md](ADL.md). The ADRs are in [adr/](adr/).
 | PARAKEET_FRAME | 80 | ms | — | Audio of one encoder frame of Parakeet |
 | PARAKEET_MAX_SYMBOLS | 10 | tokens | — | Maximum number of tokens with no duration after each other in the Parakeet decode |
 | WORKER_STOP_GRACE | 5 | s | — | Time for a worker to end after `Shutdown`, and again after SIGTERM |
+| CHUNK_ATTEMPTS | 2 | runs | — | Maximum number of runs of one chunk: the first run and one retry on a new worker |
 | JOB_RESULT_TTL | 3600 | s | `jobs.result_ttl_s` | Time that the result of a job stays |
 | SPEAKER_PROVIDER | `none` | — | `speakers.provider` | Speaker provider |
 | MIN_SAMPLE_SECONDS | 3 | s | `speakers.min_sample_s` | Minimum audio length for a submission to Persona DB |

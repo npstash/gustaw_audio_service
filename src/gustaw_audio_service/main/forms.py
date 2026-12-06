@@ -26,7 +26,7 @@ FALSE: str = "false"
 MAX_FIELD_BYTES: int = 64 * 1024
 # The size of the body above the upload limit for the text fields, the unknown fields and the part headers.
 FORM_OVERHEAD_BYTES: int = 1024 * 1024
-# The size of one read of a part.
+# FORM_READ_CHUNK: the size of one read of a part.
 READ_CHUNK_BYTES: int = 64 * 1024
 MULTIPART_TYPE: str = "multipart/form-data"
 

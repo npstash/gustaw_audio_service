@@ -16,7 +16,7 @@ from dataclasses import dataclass
 import numpy
 import numpy.typing
 
-# The sample rate of each chunk, in Hz. A chunk is float32 PCM, mono.
+# SAMPLE_RATE: the sample rate of each chunk, in Hz. A chunk is float32 PCM, mono.
 SAMPLE_RATE: int = 16000
 
 # BACKENDS: the backends of the workers. Each one is one slot of the chunk scheduler, in the order

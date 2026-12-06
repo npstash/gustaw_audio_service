@@ -14,7 +14,7 @@ from gustaw_audio_service.main.selection import Catalog
 type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
 type JsonObject = dict[str, JsonValue]
 
-# The number of decimals of each time in seconds of a result.
+# TIME_DECIMALS: the number of decimals of each time in seconds of a result.
 TIME_DECIMALS: int = 3
 # The value of owned_by of each model entry.
 OWNER: str = "gustaw_audio_service"

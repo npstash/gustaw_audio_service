@@ -42,6 +42,7 @@ The service writes one log line for each request to the standard output.
 - `engines` gives the engine provider of each engine name, as `<module>:<class>`. The provider gives the backends of the engine and its chunk limit. The code uses no engine name.
 - A worker configuration fixes `engine`, `model` and `backend`: one worker process.
 - A combined configuration names two worker configurations on different backends with `combine`. The worker whose model has the trait `no_hallucination` is the guard.
+- `split.vad_model` names the model of the voice activity detector in `models`.
 - Each model has a Hugging Face repository and a full commit ID. A model of a configuration also has `max_chunk_s`, and optional `traits`.
 - `aliases` gives names of configurations. The alias `default` is required. The file must have at least one worker configuration.
 - `workers.runtime_layer_caching` turns the OpenVINO model cache on or off for each worker. A worker configuration can replace it with its own `runtime_layer_caching`. A combined configuration cannot have this key. See "Compile caches".

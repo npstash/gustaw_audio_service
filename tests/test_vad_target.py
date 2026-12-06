@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy
 import pytest
 
-from gustaw_audio_service.config import VAD_MODEL, load_config
+from gustaw_audio_service.config import load_config
 from gustaw_audio_service.download import is_present, models_dir
 from gustaw_audio_service.main.chunks import CutKind
 from gustaw_audio_service.main.decoder import DecodedAudio
@@ -25,8 +25,9 @@ pytestmark = [pytest.mark.target, pytest.mark.target_vad_model]
 def _vad() -> OpenVinoVad:
     config = load_config()
     root = models_dir()
-    assert is_present(root, config.models[VAD_MODEL]), f"{VAD_MODEL} is not in {root}: run ./run.sh download"
-    vad = OpenVinoVad(vad_model_path(config, root), "CPU")
+    name = config.split.vad_model
+    assert is_present(root, config.models[name]), f"{name} is not in {root}: run ./run.sh download"
+    vad = OpenVinoVad(vad_model_path(config, root), config.split.vad_device)
     vad.load()
     return vad
 
