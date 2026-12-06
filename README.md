@@ -2,7 +2,7 @@
 
 The audio service changes speech to text on the Intel GPU and the Intel NPU of the target host. The design is in [DESIGN.md](sdd/DESIGN.md).
 
-Status: the project files, the image, the model download, the worker process, the worker pool, the engine providers `whisper` and `parakeet`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. The service is tested on the target host. The speaker fields are a later step.
+Status: the project files, the image, the model download, the worker process, the worker pool, the engine providers `whisper` and `parakeet`, the decode, the split and the merge, the selection, the request list, the chunk scheduler and the HTTP API with jobs and the model list. The service is tested on the target host. The speakers are not implemented.
 
 ## Commands
 
@@ -19,7 +19,7 @@ Status: the project files, the image, the model download, the worker process, th
 
 ## API
 
-The API follows the OpenAI transcription API, with added fields. The operations are in [DESIGN.md](sdd/DESIGN.md), section 6.1.1.
+The API follows the OpenAI transcription API. Some fields are extensions of it. The operations are in [DESIGN.md](sdd/DESIGN.md), section 6.1.1.
 
 | Operation | Description |
 | --- | --- |

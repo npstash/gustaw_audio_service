@@ -2,7 +2,7 @@
 
 This project uses the service variant of the SDD process. Section 6 defines the required behaviour of the service.
 
-Partly implemented: step 5 of ADR-20261115-service_split is implemented and deployed. Step 8 is implemented. Step 9 is open ([#1](https://github.com/npstash/gustaw_audio_service/issues/1), [#2](https://github.com/npstash/gustaw_audio_service/issues/2), [#3](https://github.com/npstash/gustaw_audio_service/issues/3)). The open work is in the [GitHub issues](https://github.com/npstash/gustaw_audio_service/issues). [ADR-20261115-service_split](https://github.com/npstash/voice_code/blob/main/sdd/adr/ADR-20261115-service_split.md) of voice_code proposes the change that uses this service.
+Not implemented: the speakers (section 6.1.5; [#1](https://github.com/npstash/gustaw_audio_service/issues/1), [#2](https://github.com/npstash/gustaw_audio_service/issues/2), [#3](https://github.com/npstash/gustaw_audio_service/issues/3)). The open work is in the [GitHub issues](https://github.com/npstash/gustaw_audio_service/issues). [ADR-20261115-service_split](https://github.com/npstash/voice_code/blob/main/sdd/adr/ADR-20261115-service_split.md) of voice_code describes the use of this service by voice_code.
 
 ## 1. Overview
 
@@ -117,6 +117,7 @@ flowchart TD
   - **whisper:** OpenVINO GenAI `WhisperPipeline`, with word timestamps on. Each call asks for segment times and word times. The vocabulary prompt goes with each call as `hotwords`. A request language goes to the call. Without it, the pipeline detects the language.
     - The construction sets `word_timestamps`. With the OpenVINO model cache on, it also sets the OpenVINO property `CACHE_DIR` (section 6.2.2).
     - Each call sets `return_timestamps`, `word_timestamps` and the task `transcribe`. A request language goes as the token `<|xx|>`.
+    - Each call uses greedy decoding: the default of the pipeline.
     - The provider removes the white space at the start and the end of each text and word.
     - It limits each time to the chunk. A segment with an end before its start ends at the end of the chunk.
     - A result with no segments gives one segment for the full chunk, if its text is not empty.
@@ -135,7 +136,7 @@ flowchart TD
 
 #### 6.1.1 HTTP API
 
-HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication. The API follows the OpenAI transcription API, with added fields. A client that ignores the added fields works without change.
+HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication. The API follows the OpenAI transcription API. Some fields are extensions: they are not fields of the OpenAI API. The column "OpenAI field" of each table shows them. A client that ignores the extension fields works.
 
 | Operation | Description |
 | --- | --- |
@@ -148,16 +149,16 @@ HTTP on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445). No authentication
 
 **Request.** Form fields:
 
-| Field | Required | Description |
-| --- | --- | --- |
-| `file` | yes | The audio. Each format that ffmpeg reads. WAV with 16 kHz mono PCM skips the decode. |
-| `model` | yes | The ID of a configuration or an alias (section 6.1.2). |
-| `language` | no | ISO 639-1 code. It forces the language. Without it, the engine detects the language, if it can. |
-| `prompt` | no | Vocabulary for the engine, if the engine supports it. |
-| `response_format` | no | `json` (default): only `text`. `verbose_json`: all fields. Other values give `400`. |
-| `priority` | no | Added field. `true` (default) or `false`. `true` makes a priority request (section 6.1.3). |
-| `audio_preprocessing` | no | Added field. `true` (default) or `false`. With `true`, the workers get only the speech parts of each chunk (section 6.1.4). |
-| `speakers` | no | Added field. `none` (default), `identify` or `diarize`. |
+| Field | Required | OpenAI field | Description |
+| --- | --- | --- | --- |
+| `file` | yes | yes | The audio. Each format that ffmpeg reads. WAV with 16 kHz mono PCM skips the decode. |
+| `model` | yes | yes | The ID of a configuration or an alias (section 6.1.2). |
+| `language` | no | yes | ISO 639-1 code. It forces the language. Without it, the engine detects the language, if it can. |
+| `prompt` | no | yes | Vocabulary for the engine, if the engine supports it. |
+| `response_format` | no | yes | `json` (default): only `text`. `verbose_json`: all fields. Other values give `400`. |
+| `priority` | no | no | `true` (default) or `false`. `true` makes a priority request (section 6.1.3). |
+| `audio_preprocessing` | no | no | `true` (default) or `false`. With `true`, the workers get only the speech parts of each chunk (section 6.1.4). |
+| `speakers` | no | no | `none` (default), `identify` or `diarize`. |
 
 The body is `multipart/form-data`. Other content types give `400` `invalid_value`.
 
@@ -166,26 +167,26 @@ The body is `multipart/form-data`. Other content types give `400` `invalid_value
 - The service ignores the white space at the start and the end of each text field.
 - An empty `language`, `prompt`, `response_format`, `speakers`, `priority` or `audio_preprocessing` counts as not given.
 - `priority` and `audio_preprocessing` accept only `true` and `false`. Another value gives `400` `invalid_value`.
-- The service changes `language` to lowercase. Each worker of the configuration must know the language (section 6.1.2). A Whisper worker knows the language tokens of its model folder.
+- The service changes `language` to lowercase. Each worker of the configuration must know the language (section 6.1.2). The engine provider of the worker gives its languages (section 6.2.2).
 - A text field is at most MAX_FIELD (64 KiB). A longer field gives `400` `invalid_value`.
 - The body is at most MAX_UPLOAD (300 MB) and FORM_OVERHEAD (1 MiB). One MB of MAX_UPLOAD is 1 048 576 bytes.
-- The service accepts each value of `speakers`, but the result has no speaker fields before step 9 ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)).
+- The service accepts each value of `speakers`. The result has no speaker fields: the speakers are not implemented ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)).
 
 A function that the worker of the request does not support is not an error. The result says that it was not possible. A `prompt` for a worker with no `prompt` capability has no effect. The result then gets a warning with the code `prompt_ignored`.
 
 **Result.** `verbose_json` returns:
 
-| Field | Description |
-| --- | --- |
-| `text` | The full transcript. |
-| `language` | The language with the most audio, or `null` if the engine detects none. |
-| `duration` | The length of the audio in seconds. |
-| `segments` | A list. Each segment has `start`, `end`, `text` and `language`. |
-| `model` | Added field. A list with the configuration ID of each worker that did the work: one item, or two items for a combined configuration (primary, then guard). |
-| `warnings` | Added field. A list. Each warning has `code` and `message`. The codes: `overlap_text_kept` (a merge kept the text of an overlap two times), `prompt_ignored` (the worker of the request has no `prompt` capability). |
-| `speakers_status` | Added field, only on request. `done` or `not_possible`, with a `reason`. |
-| `speakers` | Added field, only on request. A list. Each entry has a label of this result (`S1`), `identity` (the ID in Persona DB, or `null`), `metadata` (or `null`) and `score`. |
-| `dialogue` | Added field, only for `diarize`. A list of turns. Each turn has `speaker`, `start`, `end` and `text`. |
+| Field | OpenAI field | Description |
+| --- | --- | --- |
+| `text` | yes | The full transcript. |
+| `language` | yes | The language with the most audio, or `null` if the engine detects none. |
+| `duration` | yes | The length of the audio in seconds. |
+| `segments` | yes | A list. Each segment has `start`, `end`, `text` and `language`. |
+| `model` | no | A list with the configuration ID of each worker that did the work: one item, or two items for a combined configuration (primary, then guard). |
+| `warnings` | no | A list. Each warning has `code` and `message`. The codes: `overlap_text_kept` (a merge kept the text of an overlap two times), `prompt_ignored` (the worker of the request has no `prompt` capability). |
+| `speakers_status` | no | Only on request. `done` or `not_possible`, with a `reason`. |
+| `speakers` | no | Only on request. A list. Each entry has a label of this result (`S1`), `identity` (the ID in Persona DB, or `null`), `metadata` (or `null`) and `score`. |
+| `dialogue` | no | Only for `diarize`. A list of turns. Each turn has `speaker`, `start`, `end` and `text`. |
 
 The result has no word list. The service uses word times only inside. Each time of the result has three decimals.
 
@@ -260,9 +261,10 @@ The model of a worker has `traits` and `max_chunk_s` (section 8.2). The code rea
 `GET /v1/models` returns the OpenAI list form: `object` is `list`. `data` has the entries of the configurations in the order of the file, then the entries of the aliases in the order of the file.
 
 - Each entry has the OpenAI fields `id`, `object` (`model`), `created` (the start time of the service) and `owned_by` (`gustaw_audio_service`).
-- The entry of a worker configuration has the properties above as added fields. `traits` and `capabilities` are lists.
-- The entry of a combined configuration has the added fields `primary` and `guard` (the IDs of its two worker configurations) and `max_chunk_s` (section 6.1.2).
-- The entry of an alias has only the added field `alias_of`: the ID of its configuration.
+- The other fields of an entry are extensions.
+- The entry of a worker configuration has the properties above. `traits` and `capabilities` are lists.
+- The entry of a combined configuration has the fields `primary` and `guard` (the IDs of its two worker configurations) and `max_chunk_s` (section 6.1.2).
+- The entry of an alias has one more field `alias_of`: the ID of its configuration.
 
 Default set of worker configurations:
 
@@ -392,8 +394,6 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 - The language of the merged chunk result is the language of the primary.
 - Both chunk results need word times. Without the word times of one of them, the primary chunk result stays as it is.
 
-**Decoding.** Whisper uses greedy decoding. The service has no beam search.
-
 **Merge.** The merger joins the chunk results in the order of the chunks. All times of the result are from the start of the audio.
 
 - After a cut at a silence, it joins the texts.
@@ -413,7 +413,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 
 - `identify`: one fingerprint for the whole audio. The result has one speaker. It needs no word times.
 - `diarize`: the provider finds who spoke when. The service uses the word times of the engine to give each speaker their text. Without word times, the status is `not_possible`.
-- Step 9 ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)): with `diarize`, a configuration with a worker that has no capability `word_times` will give `400` `invalid_value` right after the check of `language` (section 6.1.2).
+- With `diarize`, a configuration with a worker that has no capability `word_times` gives `400` `invalid_value`, right after the check of `language` (section 6.1.2). Not implemented ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)).
 
 **Persona DB.** For each fingerprint the service calls Persona DB ([DESIGN of Persona DB](https://github.com/npstash/gustaw_persona_db/blob/main/sdd/DESIGN.md), section 6.1.1):
 
@@ -479,7 +479,7 @@ The configuration value SPEAKER_PROVIDER (`none`) selects it. The interface has 
 | fingerprint | Audio | One fingerprint and the ID of its model |
 | diarize | Audio | A list of turns (start, end, speaker label) and one fingerprint for each speaker |
 
-The provider `none` answers `not_possible` to both. A real provider is a later decision.
+The provider `none` answers `not_possible` to both. The real provider is open (section 11).
 
 #### 6.2.2 Engine provider
 
