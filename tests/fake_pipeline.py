@@ -2,8 +2,10 @@
 
 An upload is the text "<tag> <chunks>". The fake decoder writes chunks * CHUNK_SAMPLES samples.
 Each sample of chunk i has the value tag * 100 + i: the fake worker pool then gives the tag of
-each call. The fake splitter cuts the audio at each CHUNK_SAMPLES samples. A gate stops the
-decode or the split of a tag until the test opens it. A tag in fail_tags fails after its gate.
+each call. The fake splitter cuts the audio at each CHUNK_SAMPLES samples. A test can give both
+another chunk length. A gate stops the decode or the split of a tag until the test opens it. A
+tag in fail_tags fails after its gate. A fake splitter with a detector gives its speech
+probabilities of the full audio.
 """
 from __future__ import annotations
 
@@ -23,7 +25,8 @@ from gustaw_audio_service.main.decoder import (
     DecodeError,
     Decoder,
 )
-from gustaw_audio_service.main.splitter import Splitter
+from gustaw_audio_service.main.splitter import Split, Splitter
+from gustaw_audio_service.main.vad import VoiceActivityDetector
 
 CHUNK_SAMPLES: int = 160
 # The first byte of an upload that the fake decoder cannot read.
@@ -69,8 +72,9 @@ class FakeDecoder(Decoder):
     value of max_samples of each decode, by tag. A decode with more samples raises AudioLimitError.
     """
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, chunk_samples: int = CHUNK_SAMPLES) -> None:
         self.folder = folder
+        self.chunk_samples = chunk_samples
         self.gates = Gates()
         self.cancelled: list[int] = []
         self.decoded: list[DecodedAudio] = []
@@ -90,10 +94,10 @@ class FakeDecoder(Decoder):
             raise
         if tag in self.fail_tags:
             raise DecodeError("fake: decode failure")
-        if max_samples is not None and chunks * CHUNK_SAMPLES > max_samples:
+        if max_samples is not None and chunks * self.chunk_samples > max_samples:
             raise AudioLimitError(max_samples)
         samples = numpy.concatenate(
-            [numpy.full(CHUNK_SAMPLES, chunk_tag(tag, index), dtype=SAMPLE_DTYPE) for index in range(chunks)]
+            [numpy.full(self.chunk_samples, chunk_tag(tag, index), dtype=SAMPLE_DTYPE) for index in range(chunks)]
         )
         self.folder.mkdir(parents=True, exist_ok=True)
         handle, name = tempfile.mkstemp(suffix=AUDIO_SUFFIX, dir=self.folder)
@@ -105,15 +109,20 @@ class FakeDecoder(Decoder):
 
 
 class FakeSplitter(Splitter):
-    """Cut at each CHUNK_SAMPLES samples. closed_during_split counts the audio closed before split returns."""
+    """Cut at each chunk_samples samples. closed_during_split counts the audio closed before split returns.
 
-    def __init__(self) -> None:
+    With vad, the split gives the speech probabilities of the detector for the full audio.
+    """
+
+    def __init__(self, chunk_samples: int = CHUNK_SAMPLES, vad: VoiceActivityDetector | None = None) -> None:
+        self.chunk_samples = chunk_samples
+        self.vad = vad
         self.gates = Gates()
         self.calls: list[tuple[int, float]] = []
         self.closed_during_split = 0
         self.fail_tags: set[int] = set()
 
-    async def split(self, audio: DecodedAudio, max_chunk_s: float) -> tuple[Chunk, ...]:
+    async def split(self, audio: DecodedAudio, max_chunk_s: float) -> Split:
         tag = _tag_of(audio)
         self.calls.append((tag, max_chunk_s))
         await self.gates.wait(tag)
@@ -121,11 +130,14 @@ class FakeSplitter(Splitter):
             self.closed_during_split += 1
         if tag in self.fail_tags:
             raise RuntimeError("fake split failure")
-        count = audio.sample_count // CHUNK_SAMPLES
-        return tuple(
-            Chunk(index, index * CHUNK_SAMPLES, (index + 1) * CHUNK_SAMPLES, 0, CutKind.NONE if index == 0 else CutKind.SILENCE)
+        size = self.chunk_samples
+        count = audio.sample_count // size
+        chunks = tuple(
+            Chunk(index, index * size, (index + 1) * size, 0, CutKind.NONE if index == 0 else CutKind.SILENCE)
             for index in range(count)
         )
+        probabilities = None if self.vad is None else self.vad.speech_probabilities(numpy.array(audio.samples()))
+        return Split(chunks, probabilities)
 
 
 class FakeClock(Clock):

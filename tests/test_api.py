@@ -16,6 +16,7 @@ import pytest
 from aiohttp import test_utils, web
 
 from fake_pipeline import BAD, CHUNK_SAMPLES, FakeClock, FakeDecoder, FakeSplitter, chunk_tag, upload
+from fake_vad import FakeVad
 from fake_worker_pool import FakeCall, FakeWorkerPool
 from gustaw_audio_service.config import BYTES_PER_MB, Config, DecodeConfig, RequestsConfig, load_config
 from gustaw_audio_service.main.api import Api
@@ -150,7 +151,7 @@ def _run(
         decoder = FakeDecoder(folder)
         clock = FakeClock()
         service = ScheduledTranscriptionService.from_config(
-            config, decoder, FakeSplitter(), OverlapMerger(config.merge.min_match_words), pool, clock
+            config, decoder, FakeSplitter(vad=FakeVad()), OverlapMerger(config.merge.min_match_words), pool, FakeVad(), clock
         )
         jobs = MemoryJobStore(TTL_S, clock, lambda: WALL_TIME)
         api = Api(config, service, pool, jobs, created=CREATED)
@@ -186,6 +187,13 @@ INVALID_CASES: dict[str, ErrorCase] = {
     "speakers unknown": ({"model": TURBO, "speakers": "all"}, upload(1), 400, "invalid_value", "speakers"),
     "priority not a boolean": ({"model": TURBO, "priority": "yes"}, upload(1), 400, "invalid_value", "priority"),
     "priority in upper case": ({"model": TURBO, "priority": "TRUE"}, upload(1), 400, "invalid_value", "priority"),
+    "audio_preprocessing not a boolean": (
+        {"model": TURBO, "audio_preprocessing": "no"},
+        upload(1),
+        400,
+        "invalid_value",
+        "audio_preprocessing",
+    ),
     "unknown language": ({"model": TURBO, "language": "xx"}, upload(1), 400, "invalid_value", "language"),
     "language of the alias parakeet": ({"model": "parakeet", "language": "ja"}, upload(1), 400, "invalid_value", "language"),
     "prompt over MAX_FIELD": ({"model": TURBO, "prompt": "x" * (64 * 1024 + 1)}, upload(1), 400, "invalid_value", "prompt"),
@@ -254,7 +262,7 @@ def test_transcription_returns_json_and_verbose_json(tmp_path: Path) -> None:
     _run(tmp_path, body, auto_complete=True)
 
 
-def test_the_field_priority_sets_the_class_of_the_request(tmp_path: Path) -> None:
+def test_the_fields_priority_and_audio_preprocessing_reach_the_request(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         cases: tuple[tuple[int, Fields, RequestClass], ...] = (
             (1, {"model": TURBO, "priority": "false"}, RequestClass.NORMAL),
@@ -268,6 +276,12 @@ def test_the_field_priority_sets_the_class_of_the_request(tmp_path: Path) -> Non
             response = await harness.post("/v1/audio/jobs", fields, upload(tag))
             assert response.status == 202
         assert [request.request_class for request in harness.service.requests.requests] == [item[2] for item in cases]
+        # audio_preprocessing is true by default.
+        assert [request.audio_preprocessing for request in harness.service.requests.requests] == [True] * 4
+        harness.decoder.gates.close(5)
+        response = await harness.post("/v1/audio/jobs", {"model": TURBO, "audio_preprocessing": "false"}, upload(5))
+        assert response.status == 202
+        assert harness.service.requests.requests[-1].audio_preprocessing is False
 
     _run(tmp_path, body)
 

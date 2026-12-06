@@ -11,7 +11,7 @@ import pytest
 from fake_vad import FakeVad
 from gustaw_audio_service.main.chunks import Chunk, CutKind
 from gustaw_audio_service.main.decoder import DecodedAudio
-from gustaw_audio_service.main.splitter import VadSplitter, plan_chunks, seconds_to_samples
+from gustaw_audio_service.main.splitter import Split, VadSplitter, plan_chunks, seconds_to_samples
 from gustaw_audio_service.main.vad import Probabilities, Silence
 from gustaw_audio_service.shared import SAMPLE_RATE, Audio
 
@@ -33,7 +33,11 @@ def _audio(tmp_path: Path, samples: int) -> DecodedAudio:
 
 
 def _split(splitter: VadSplitter, audio: DecodedAudio) -> tuple[Chunk, ...]:
-    async def main() -> tuple[Chunk, ...]:
+    return _split_all(splitter, audio).chunks
+
+
+def _split_all(splitter: VadSplitter, audio: DecodedAudio) -> Split:
+    async def main() -> Split:
         return await splitter.split(audio, MAX_S)
 
     return asyncio.run(main())
@@ -50,6 +54,17 @@ def test_audio_up_to_the_maximum_is_one_chunk_without_the_detector(tmp_path: Pat
             chunks = _split(VadSplitter(vad, OVERLAP_S, MIN_SILENCE_S), audio)
         assert chunks == (Chunk(0, 0, samples, 0, CutKind.NONE),)
         assert vad.calls == 0
+
+
+def test_the_split_gives_the_probabilities_of_the_detector_only_if_it_ran(tmp_path: Path) -> None:
+    vad = FakeVad([(10.0, 12.0)])
+    with _audio(tmp_path, MAX) as audio:
+        assert _split_all(VadSplitter(vad, OVERLAP_S, MIN_SILENCE_S), audio).probabilities is None
+    samples = MAX + SAMPLE_RATE
+    with _audio(tmp_path, samples) as audio:
+        split = _split_all(VadSplitter(vad, OVERLAP_S, MIN_SILENCE_S), audio)
+    assert split.probabilities is not None
+    assert numpy.array_equal(split.probabilities, vad.speech_probabilities(numpy.zeros(samples, dtype=numpy.float32)))
 
 
 def test_one_sample_over_the_maximum_runs_the_detector_and_cuts_with_an_overlap(tmp_path: Path) -> None:

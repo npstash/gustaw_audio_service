@@ -99,6 +99,9 @@ split:
 merge:
   min_match_words: 2       # MERGE_MIN_MATCH_WORDS
 
+preprocess:
+  margin_s: 0.2            # PREPROCESS_MARGIN
+
 repetition:
   words: 6                 # REPEAT_WORDS
   max: 3                   # REPEAT_MAX

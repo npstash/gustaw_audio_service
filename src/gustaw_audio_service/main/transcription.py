@@ -31,13 +31,14 @@ class TranscriptionForm:
     """The form fields of a request that the transcription uses.
 
     language and prompt are None if the form does not have them. priority is True for a
-    priority request.
+    priority request. audio_preprocessing is True if the workers get only the speech parts.
     """
 
     model: str
     language: str | None = None
     prompt: str | None = None
     priority: bool = True
+    audio_preprocessing: bool = True
 
 
 class RequestHandle(ABC):

@@ -7,6 +7,7 @@ priority. A chunk ends only when the test ends it.
 """
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 
 import fake_pipeline
 from fake_pipeline import FakeClock, FakeDecoder, FakeSplitter, chunk_tag, upload
+from fake_vad import FakeVad
 from fake_worker_pool import FakeCall, FakeWorkerPool
 from gustaw_audio_service.main.errors import (
     DecodeFailedError,
@@ -25,11 +27,12 @@ from gustaw_audio_service.main.errors import (
     RequestListFullError,
 )
 from gustaw_audio_service.main.chunk_results import RepetitionRule
+from gustaw_audio_service.main.vad import FRAME_SAMPLES, Probabilities
 from gustaw_audio_service.main.merger import OverlapMerger
 from gustaw_audio_service.main.requests import SAMPLE_BYTES, RequestList
 from gustaw_audio_service.main.service import PROMPT_IGNORED, ScheduledTranscriptionService
 from gustaw_audio_service.main.transcription import RequestHandle, RequestState, TranscriptionForm
-from gustaw_audio_service.shared import Capabilities, ChunkFailedError, ChunkResult, FailureReason, Segment, Word
+from gustaw_audio_service.shared import SAMPLE_RATE, Audio, Capabilities, ChunkFailedError, ChunkResult, FailureReason, Segment, Word
 from test_selection import (
     ALIASES,
     COMBO,
@@ -49,6 +52,8 @@ GRACE_S: float = 60.0
 REPETITION: RepetitionRule = RepetitionRule(6, 3)
 # GUARD_GAP of the tests, in seconds: less than the length of one chunk of the fake decoder (10 ms).
 GUARD_GAP_S: float = 0.004
+# PREPROCESS_MARGIN of the tests: the default of DESIGN.
+MARGIN_S: float = 0.2
 # The time limit of each test: a request that does not end fails the test and does not stop the run.
 TEST_TIMEOUT_S: float = 10.0
 
@@ -65,11 +70,22 @@ class Harness:
         languages: Mapping[str, frozenset[str] | None] | None = None,
         max_memory_bytes: int | None = None,
         priority_reserve_bytes: int = 0,
+        chunk_samples: int = fake_pipeline.CHUNK_SAMPLES,
+        vad: FakeVad | None = None,
+        splitter_vad: FakeVad | None = None,
+        splitter_probabilities: bool = True,
+        margin_s: float = MARGIN_S,
     ) -> None:
         self.folder = folder
         self.pool = FakeWorkerPool(capabilities or WORKER_CAPABILITIES, languages={**WORKER_LANGUAGES, **(languages or {})})
-        self.decoder = FakeDecoder(folder)
-        self.splitter = FakeSplitter()
+        self.decoder = FakeDecoder(folder, chunk_samples)
+        # By default, the fake splitter gives the probabilities: the preprocessing runs no thread.
+        if splitter_probabilities:
+            self.splitter = FakeSplitter(chunk_samples, splitter_vad if splitter_vad is not None else FakeVad())
+        else:
+            self.splitter = FakeSplitter(chunk_samples)
+        # The detector of the preprocessing: by default, each frame is speech.
+        self.vad = vad if vad is not None else FakeVad()
         self.clock = FakeClock()
         self.service = ScheduledTranscriptionService(
             configurations=CONFIGURATIONS,
@@ -83,6 +99,8 @@ class Harness:
             pool=self.pool,
             repetition=REPETITION,
             guard_gap_s=GUARD_GAP_S,
+            vad=self.vad,
+            margin_s=margin_s,
             clock=self.clock,
         )
 
@@ -94,8 +112,9 @@ class Harness:
         priority: bool = False,
         language: str | None = None,
         prompt: str | None = None,
+        audio_preprocessing: bool = True,
     ) -> RequestHandle:
-        form = TranscriptionForm(model, language, prompt, priority)
+        form = TranscriptionForm(model, language, prompt, priority, audio_preprocessing)
         handle = await self.service.submit(upload(tag, chunks), form)
         await settle()
         return handle
@@ -777,6 +796,8 @@ def test_a_configuration_without_a_worker_is_rejected(tmp_path: Path) -> None:
             pool=FakeWorkerPool({TURBO: WORKER_CAPABILITIES[TURBO]}),
             repetition=REPETITION,
             guard_gap_s=GUARD_GAP_S,
+            vad=FakeVad(),
+            margin_s=MARGIN_S,
             clock=FakeClock(),
         )
 
@@ -944,3 +965,139 @@ def test_a_failed_guard_chunk_fails_the_combined_request_when_both_chunks_end(tm
         assert 101 not in harness.started()
 
     _run(tmp_path, body)
+
+
+# A chunk of the preprocessing tests: 8 frames of the detector, 0.256 s.
+PRE_CHUNK: int = 8 * FRAME_SAMPLES
+# The pause of the detector in the frames 2 to 4: the speech parts are [0, 1024) and [2560, 4096).
+PAUSE: tuple[float, float] = (2 * FRAME_SAMPLES / SAMPLE_RATE, 5 * FRAME_SAMPLES / SAMPLE_RATE)
+
+
+async def wait_for(condition: Callable[[], bool]) -> None:
+    """Wait in real time until the condition is true, e.g. for a thread of the detector."""
+    while not condition():
+        await asyncio.sleep(0.001)
+
+
+def _s(samples: int) -> float:
+    return samples / SAMPLE_RATE
+
+
+def _samples(seconds: float) -> int:
+    return round(seconds * SAMPLE_RATE)
+
+
+@pytest.mark.parametrize("source", ["splitter", "detector"])
+def test_the_workers_get_only_the_speech_parts_and_the_times_map_back(tmp_path: Path, source: str) -> None:
+    async def main() -> None:
+        if source == "splitter":
+            harness = Harness(tmp_path / "audio", chunk_samples=PRE_CHUNK, splitter_vad=FakeVad([PAUSE]), margin_s=0.0)
+        else:
+            harness = Harness(
+                tmp_path / "audio", chunk_samples=PRE_CHUNK, vad=FakeVad([PAUSE]), splitter_probabilities=False, margin_s=0.0
+            )
+        handle = await harness.submit(1, 1, TURBO, priority=True)
+        await wait_for(lambda: bool(harness.pool.running()))
+        call = harness.call(1, 0)
+        # The worker gets the two speech parts with no gap: 1024 and 1536 samples.
+        assert call.audio.size == 2560
+        # Joined times: "a" in the first part, "b" in the second part, the segment over both.
+        result = _timed((("a", 0.0, _s(512)), ("b", _s(1280), _s(1600))), "pl")
+        result = ChunkResult(result.text, "pl", (Segment(0.0, _s(2560), "a b"),), result.words)
+        await harness.complete_on(TURBO, 1, 0, result)
+        transcript = await handle.result()
+        assert transcript.words is not None
+        # The times are in samples, rounded to whole samples.
+        assert [(word.word, _samples(word.start), _samples(word.end)) for word in transcript.words] == [
+            ("a", 0, 512),
+            ("b", 2560 + 256, 2560 + 576),
+        ]
+        assert [(_samples(segment.start), _samples(segment.end)) for segment in transcript.segments] == [(0, PRE_CHUNK)]
+        # The detector of the service runs only if the splitter gives no probabilities.
+        assert harness.vad.calls == (1 if source == "detector" else 0)
+        assert harness.files() == []
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
+def test_a_chunk_with_no_speech_gets_an_empty_result_and_no_worker_runs_it(tmp_path: Path) -> None:
+    async def main() -> None:
+        # Each request has no speech in its first chunk; the default margin does not reach into it.
+        harness = Harness(tmp_path / "audio", chunk_samples=PRE_CHUNK, splitter_vad=FakeVad([(0.0, _s(PRE_CHUNK))]))
+        handle = await harness.submit(1, 2, TURBO, priority=True)
+        # The second chunk has only speech: the worker gets the full chunk.
+        assert harness.call(1, 1).audio.size == PRE_CHUNK
+        await harness.complete(1, 1)
+        result = await handle.result()
+        assert (result.text, handle.chunks_done, handle.chunks_total) == ("c101", 2, 2)
+        await harness.advance(GRACE_S)
+        # A request with no speech at all is done with no worker run and starts no grace time.
+        silent = await harness.submit(2, 1, TURBO, priority=True)
+        result = await silent.result()
+        assert (result.text, result.segments, result.words, result.language) == ("", (), (), None)
+        assert silent.status is RequestState.DONE
+        assert harness.service.scheduler.grace_remaining() == 0
+        assert harness.started() == [101]
+        assert harness.files() == []
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
+def test_without_audio_preprocessing_the_workers_get_the_full_chunk(tmp_path: Path) -> None:
+    async def main() -> None:
+        silence = FakeVad([(0.0, _s(PRE_CHUNK))])
+        harness = Harness(tmp_path / "audio", chunk_samples=PRE_CHUNK, vad=silence, splitter_probabilities=False)
+        handle = await harness.submit(1, 1, COMBO, priority=True, audio_preprocessing=False)
+        assert [call.audio.size for call in harness.pool.running()] == [PRE_CHUNK, PRE_CHUNK]
+        await harness.complete_on(TURBO, 1, 0)
+        await harness.complete_on(PARAKEET_NPU, 1, 0)
+        assert (await handle.result()).text == "c100"
+        assert silence.calls == 0
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
+def test_a_combined_request_maps_both_results_before_the_merge(tmp_path: Path) -> None:
+    async def main() -> None:
+        harness = Harness(tmp_path / "audio", chunk_samples=PRE_CHUNK, splitter_vad=FakeVad([PAUSE]), margin_s=0.0)
+        handle = await harness.submit(1, 1, COMBO, priority=True)
+        assert [call.audio.size for call in harness.pool.running()] == [2560, 2560]
+        # The guard has a word only in the first part. After the time map, the primary word of the
+        # second part lies in a gap from 0.032 s to the end of the chunk at 0.256 s.
+        primary = _timed((("a", 0.0, _s(512)), ("b", _s(1280), _s(1600))), "pl")
+        guard = _timed((("a", 0.0, _s(512)),), None)
+        await harness.complete_on(TURBO, 1, 0, primary)
+        await harness.complete_on(PARAKEET_NPU, 1, 0, guard)
+        result = await handle.result()
+        assert result.text == "a"
+        assert result.duration_s == pytest.approx(_s(PRE_CHUNK))
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
+class _SlowVad(FakeVad):
+    def speech_probabilities(self, audio: Audio) -> Probabilities:
+        time.sleep(0.3)
+        return super().speech_probabilities(audio)
+
+
+def test_the_detector_of_the_preprocessing_runs_in_a_thread(tmp_path: Path) -> None:
+    async def main() -> None:
+        harness = Harness(tmp_path / "audio", chunk_samples=PRE_CHUNK, vad=_SlowVad(), splitter_probabilities=False)
+        steps = 0
+
+        async def count() -> None:
+            nonlocal steps
+            while True:
+                await asyncio.sleep(0.02)
+                steps += 1
+
+        counter = asyncio.create_task(count())
+        handle = await harness.submit(1, 1, TURBO, priority=True)
+        await wait_for(lambda: bool(harness.pool.running()))
+        counter.cancel()
+        assert steps >= 5
+        await harness.complete(1, 0)
+        await handle.result()
+
+    asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))

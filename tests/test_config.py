@@ -56,6 +56,7 @@ def test_default_config_has_the_design_defaults() -> None:
     assert (config.decode.concurrency, config.decode.max_upload_mb) == (1, 300)
     assert (config.split.overlap_s, config.split.min_silence_s, config.split.vad_device) == (4, 0.3, "CPU")
     assert config.merge.min_match_words == 2
+    assert config.preprocess.margin_s == 0.2
     assert (config.repetition.words, config.repetition.max) == (6, 3)
     assert config.combine.guard_gap_s == 1
     assert config.jobs.result_ttl_s == 3600
@@ -288,6 +289,14 @@ def _break_missing_repetition(data: Data) -> None:
     del data["repetition"]
 
 
+def _break_negative_margin(data: Data) -> None:
+    _section(data, "preprocess")["margin_s"] = -0.1
+
+
+def _break_missing_preprocess(data: Data) -> None:
+    del data["preprocess"]
+
+
 def _break_guard_gap_zero(data: Data) -> None:
     _section(data, "combine")["guard_gap_s"] = 0
 
@@ -392,6 +401,8 @@ BREAKS: list[Callable[[Data], None]] = [
     _break_repetition_words_zero,
     _break_repetition_max_type,
     _break_missing_repetition,
+    _break_negative_margin,
+    _break_missing_preprocess,
     _break_guard_gap_zero,
     _break_missing_combine,
     _break_short_revision,
@@ -419,11 +430,13 @@ def test_invalid_config_raises_config_error(break_data: Callable[[Data], None]) 
         parse_config(data)
 
 
-def test_zero_grace_is_valid() -> None:
+def test_zero_grace_and_zero_margin_are_valid() -> None:
     data = copy.deepcopy(_default_data())
     _section(data, "scheduler")["priority_grace_s"] = 0
+    _section(data, "preprocess")["margin_s"] = 0
     config: Config = parse_config(data)
     assert config.scheduler.priority_grace_s == 0
+    assert config.preprocess.margin_s == 0
 
 
 def test_parakeet_window_limits_only_parakeet() -> None:

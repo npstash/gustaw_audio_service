@@ -51,7 +51,7 @@ def test_the_splitter_cuts_quiet_audio_at_the_middle_of_the_window(tmp_path: Pat
     with DecodedAudio(path, samples) as audio:
 
         async def main() -> tuple[CutKind, ...]:
-            chunks = await VadSplitter(_vad(), 4.0, 0.3).split(audio, 30.0)
+            chunks = (await VadSplitter(_vad(), 4.0, 0.3).split(audio, 30.0)).chunks
             assert chunks[0].end == seconds_to_samples(22.5)
             return tuple(chunk.cut_before for chunk in chunks)
 

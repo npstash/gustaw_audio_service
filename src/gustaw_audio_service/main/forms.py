@@ -16,7 +16,9 @@ from gustaw_audio_service.main.responses import ResponseFormat, SpeakersMode
 from gustaw_audio_service.main.transcription import TranscriptionForm
 
 FILE_FIELD: str = "file"
-TEXT_FIELDS: frozenset[str] = frozenset({"model", "language", "prompt", "response_format", "speakers", "priority"})
+TEXT_FIELDS: frozenset[str] = frozenset(
+    {"model", "language", "prompt", "response_format", "speakers", "priority", "audio_preprocessing"}
+)
 # The values of a boolean field.
 TRUE: str = "true"
 FALSE: str = "false"
@@ -74,7 +76,7 @@ def parse_fields(fields: Mapping[str, str], upload: bytes | None) -> ApiForm:
     """Check the text fields and the upload. Raise InvalidValueError for a missing or bad field.
 
     The value of model goes unchanged to the selection. An empty or missing language, prompt,
-    response_format, speakers or priority counts as not given. The language goes in lowercase.
+    response_format, speakers, priority or audio_preprocessing counts as not given. The language goes in lowercase.
     """
     if upload is None:
         raise InvalidValueError("the field file is missing", FILE_FIELD)
@@ -96,12 +98,14 @@ def parse_fields(fields: Mapping[str, str], upload: bytes | None) -> ApiForm:
         allowed = ", ".join(item.value for item in SpeakersMode)
         raise InvalidValueError(f"the speakers value {speakers_value!r} is not known; allowed: {allowed}", "speakers") from None
     priority = _boolean(fields, "priority", True)
+    audio_preprocessing = _boolean(fields, "audio_preprocessing", True)
     language = _optional(fields, "language")
     form = TranscriptionForm(
         model=model.strip(),
         language=language.lower() if language is not None else None,
         prompt=_optional(fields, "prompt"),
         priority=priority,
+        audio_preprocessing=audio_preprocessing,
     )
     return ApiForm(upload=upload, form=form, response_format=response_format, speakers=speakers)
 

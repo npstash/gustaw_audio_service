@@ -18,6 +18,7 @@ from gustaw_audio_service.main.errors import RequestListFullError, RequestMemory
 from gustaw_audio_service.main.merger import Transcript
 from gustaw_audio_service.main.selection import RequestClass, Selection
 from gustaw_audio_service.main.transcription import RequestState
+from gustaw_audio_service.main.vad import Speech
 from gustaw_audio_service.shared import ChunkResult
 
 # The bytes of one sample of the decoded audio.
@@ -39,9 +40,19 @@ class Request:
     """The state of one accepted request. number gives the order of acceptance."""
 
     def __init__(
-        self, number: int, selection: Selection, language: str | None, prompt: str | None, upload_bytes: int = 0
+        self,
+        number: int,
+        selection: Selection,
+        language: str | None,
+        prompt: str | None,
+        upload_bytes: int = 0,
+        audio_preprocessing: bool = True,
     ) -> None:
         self.number = number
+        # True if the workers get only the speech parts of each chunk.
+        self.audio_preprocessing = audio_preprocessing
+        # The speech parts of each chunk with speech, by chunk index, in samples from the start of the chunk.
+        self.speech: dict[int, tuple[Speech, ...]] = {}
         # The size of the upload. The service sets it to 0 at the end of the decode.
         self.upload_bytes = upload_bytes
         self.selection = selection
@@ -132,7 +143,14 @@ class RequestList:
     def __len__(self) -> int:
         return len(self._requests)
 
-    def add(self, selection: Selection, language: str | None, prompt: str | None, upload_bytes: int = 0) -> Request:
+    def add(
+        self,
+        selection: Selection,
+        language: str | None,
+        prompt: str | None,
+        upload_bytes: int = 0,
+        audio_preprocessing: bool = True,
+    ) -> Request:
         """Accept a request with an upload of upload_bytes.
 
         Raise RequestListFullError if a count limit does not allow it. Raise RequestMemoryError if
@@ -148,7 +166,7 @@ class RequestList:
         if free is not None and upload_bytes > free:
             raise RequestMemoryError(free)
         self._numbers += 1
-        request = Request(self._numbers, selection, language, prompt, upload_bytes)
+        request = Request(self._numbers, selection, language, prompt, upload_bytes, audio_preprocessing)
         self._requests.append(request)
         return request
 

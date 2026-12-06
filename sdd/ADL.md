@@ -162,3 +162,5 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261206-02 Opus-5.5 e4b81631ba1c The repetition check counts only the occurrences of a phrase that do not overlap
 - 20261206-03 Opus-5.5 e4b81631ba1c A primary word is in a gap of the guard if the middle of the word is in the gap
 - 20261206-04 Opus-5.5 e4b81631ba1c A failure of the primary or the guard chunk fails the combined request when both chunks ended
+- 20261206-05 Opus-5.5 d5a09306a49c The service finds the speech parts of each chunk after the split, before the request is ready
+- 20261206-06 Opus-5.5 d5a09306a49c Only the part of a speech part in the chunk gets the margin; a chunk with no speech part uses no slot

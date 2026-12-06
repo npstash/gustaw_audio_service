@@ -28,7 +28,8 @@ from test_selection import MODELS, PARAKEET_CAPABILITIES, WHISPER_CAPABILITIES
 def test_parse_fields_gives_the_defaults_and_normalizes_the_values() -> None:
     form = parse_fields({"model": " default ", "language": " PL ", "prompt": "  ", "preferences": " fast "}, b"x")
     assert form.upload == b"x"
-    assert (form.form.model, form.form.language, form.form.prompt, form.form.priority) == ("default", "pl", None, True)
+    assert (form.form.model, form.form.language, form.form.prompt) == ("default", "pl", None)
+    assert (form.form.priority, form.form.audio_preprocessing) == (True, True)
     assert (form.response_format, form.speakers) == (ResponseFormat.JSON, SpeakersMode.NONE)
     form = parse_fields(
         {"model": "m", "response_format": "verbose_json", "speakers": "identify", "language": "", "priority": " "}, b""
@@ -46,6 +47,13 @@ def test_parse_fields_reads_priority(value: str, expected: bool) -> None:
     assert parse_fields({"model": "m", "priority": value}, b"x").form.priority is expected
 
 
+@pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False), ("  ", True)])
+def test_parse_fields_reads_audio_preprocessing(value: str, expected: bool) -> None:
+    form = parse_fields({"model": "m", "audio_preprocessing": value}, b"x").form
+    assert form.audio_preprocessing is expected
+    assert form.priority is True
+
+
 @pytest.mark.parametrize(
     ("fields", "upload", "param"),
     [
@@ -56,6 +64,8 @@ def test_parse_fields_reads_priority(value: str, expected: bool) -> None:
         ({"model": "m", "priority": "True"}, b"x", "priority"),
         ({"model": "m", "priority": "1"}, b"x", "priority"),
         ({"model": "m", "priority": "yes"}, b"x", "priority"),
+        ({"model": "m", "audio_preprocessing": "False"}, b"x", "audio_preprocessing"),
+        ({"model": "m", "audio_preprocessing": "0"}, b"x", "audio_preprocessing"),
     ],
 )
 def test_parse_fields_rejects_a_missing_or_bad_field(fields: dict[str, str], upload: bytes | None, param: str) -> None:

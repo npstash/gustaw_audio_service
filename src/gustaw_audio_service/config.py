@@ -155,6 +155,12 @@ class MergeConfig:
 
 
 @dataclass(frozen=True)
+class PreprocessConfig:
+    # PREPROCESS_MARGIN: the audio before and after each speech part.
+    margin_s: float
+
+
+@dataclass(frozen=True)
 class RepetitionConfig:
     # REPEAT_WORDS: the number of words of a phrase. REPEAT_MAX: the number of occurrences above which it is a repetition.
     words: int
@@ -196,6 +202,7 @@ class Config:
     decode: DecodeConfig
     split: SplitConfig
     merge: MergeConfig
+    preprocess: PreprocessConfig
     repetition: RepetitionConfig
     combine: CombineConfig
     jobs: JobsConfig
@@ -459,6 +466,10 @@ def parse_config(data: object) -> Config:
     merge = MergeConfig(min_match_words=merge_section.integer("min_match_words"))
     merge_section.close()
 
+    preprocess_section = root.section("preprocess")
+    preprocess = PreprocessConfig(margin_s=preprocess_section.number("margin_s", allow_zero=True))
+    preprocess_section.close()
+
     repetition_section = root.section("repetition")
     repetition = RepetitionConfig(words=repetition_section.integer("words"), max=repetition_section.integer("max"))
     repetition_section.close()
@@ -494,6 +505,7 @@ def parse_config(data: object) -> Config:
         decode=decode,
         split=split,
         merge=merge,
+        preprocess=preprocess,
         repetition=repetition,
         combine=combine,
         jobs=jobs,

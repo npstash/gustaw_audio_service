@@ -16,7 +16,7 @@ from gustaw_audio_service.config import Config, ConfigItem, ModelSource
 from gustaw_audio_service.main.chunk_results import RepetitionRule, combine_results, remove_repetitions
 from gustaw_audio_service.main.chunks import Chunk
 from gustaw_audio_service.main.clock import Clock, LoopClock
-from gustaw_audio_service.main.decoder import AudioLimitError, DecodeError, Decoder
+from gustaw_audio_service.main.decoder import AudioLimitError, DecodedAudio, DecodeError, Decoder
 from gustaw_audio_service.main.errors import (
     DecodeFailedError,
     RequestCancelledError,
@@ -27,13 +27,15 @@ from gustaw_audio_service.main.merger import Merger, MergeWarning, Transcript
 from gustaw_audio_service.main.requests import SAMPLE_BYTES, Phase, Request, RequestList
 from gustaw_audio_service.main.scheduler import ChunkScheduler
 from gustaw_audio_service.main.selection import BACKEND_ORDER, Catalog, Selection, select
-from gustaw_audio_service.main.splitter import Splitter
+from gustaw_audio_service.main.preprocess import EMPTY_RESULT, TimeMap, chunk_speech, join, shift
+from gustaw_audio_service.main.splitter import Split, Splitter, seconds_to_samples
 from gustaw_audio_service.main.transcription import (
     RequestHandle,
     RequestState,
     TranscriptionForm,
     TranscriptionService,
 )
+from gustaw_audio_service.main.vad import Speech, VoiceActivityDetector, find_speech
 from gustaw_audio_service.main.worker_pool import WorkerPool
 from gustaw_audio_service.shared import Audio, ChunkFailedError, ChunkResult, FailureReason, audio_duration
 
@@ -98,7 +100,8 @@ class ScheduledTranscriptionService(TranscriptionService):
     configurations are the configurations, models the models and aliases the aliases of the
     configuration file. Each worker configuration must have a worker of the pool, else
     ValueError. grace_s is PRIORITY_GRACE. repetition holds REPEAT_WORDS and REPEAT_MAX, and
-    guard_gap_s is GUARD_GAP.
+    guard_gap_s is GUARD_GAP. vad is the voice activity detector of the preprocessing for audio
+    that the splitter did not run through its detector, and margin_s is PREPROCESS_MARGIN.
     """
 
     def __init__(
@@ -114,8 +117,12 @@ class ScheduledTranscriptionService(TranscriptionService):
         pool: WorkerPool,
         repetition: RepetitionRule,
         guard_gap_s: float,
+        vad: VoiceActivityDetector,
+        margin_s: float,
         clock: Clock | None = None,
     ) -> None:
+        self._vad = vad
+        self._margin = seconds_to_samples(margin_s)
         self._repetition = repetition
         self._guard_gap_s = guard_gap_s
         self._catalog = Catalog.build(configurations, models, aliases, pool)
@@ -141,6 +148,7 @@ class ScheduledTranscriptionService(TranscriptionService):
         splitter: Splitter,
         merger: Merger,
         pool: WorkerPool,
+        vad: VoiceActivityDetector,
         clock: Clock | None = None,
     ) -> ScheduledTranscriptionService:
         """Make the service with the values of the configuration file."""
@@ -162,6 +170,8 @@ class ScheduledTranscriptionService(TranscriptionService):
             pool=pool,
             repetition=RepetitionRule(config.repetition.words, config.repetition.max),
             guard_gap_s=config.combine.guard_gap_s,
+            vad=vad,
+            margin_s=config.preprocess.margin_s,
             clock=clock,
         )
 
@@ -189,12 +199,15 @@ class ScheduledTranscriptionService(TranscriptionService):
         if self._closed:
             raise RuntimeError("the service is closed")
         selection = select(self._catalog, form.model, form.language, form.priority)
-        request = self._requests.add(selection, form.language, form.prompt, len(upload))
+        request = self._requests.add(selection, form.language, form.prompt, len(upload), form.audio_preprocessing)
         self._prepare_tasks[request] = self._task(asyncio.create_task(self._prepare(request, upload)))
         return _Handle(self, request)
 
     async def _prepare(self, request: Request, upload: bytes) -> None:
-        """Decode and split the audio of the request. The request is then ready for the scheduler."""
+        """Decode and split the audio of the request, and find the speech parts of each chunk for the preprocessing.
+
+        The request is then ready for the scheduler.
+        """
         try:
             # During the decode, the request holds its upload and the decoded audio.
             free = self._requests.free_bytes(request)
@@ -224,7 +237,9 @@ class ScheduledTranscriptionService(TranscriptionService):
                 return
             request.phase = Phase.SPLITTING
             try:
-                chunks = await self._splitter.split(audio, request.selection.max_chunk_s)
+                split = await self._splitter.split(audio, request.selection.max_chunk_s)
+                if request.active and request.audio_preprocessing:
+                    request.speech = await self._find_speech(audio, split)
             except Exception as error:
                 if not request.active:
                     request.close_audio()
@@ -234,13 +249,29 @@ class ScheduledTranscriptionService(TranscriptionService):
                 # cancel does not close the audio during the split: close it now.
                 request.close_audio()
                 return
-            if not chunks:
+            if not split.chunks:
                 self._fail(request, ValueError("the splitter gave no chunks"))
                 return
-            request.set_chunks(chunks)
+            request.set_chunks(split.chunks)
         finally:
             self._prepare_tasks.pop(request, None)
         self._dispatch()
+
+    async def _find_speech(self, audio: DecodedAudio, split: Split) -> dict[int, tuple[Speech, ...]]:
+        """Return the speech parts of each chunk with PREPROCESS_MARGIN, in samples from the start of the chunk.
+
+        The probabilities of the splitter give them. Without them, the detector runs on each
+        chunk, in a thread.
+        """
+        if split.probabilities is not None:
+            speech = find_speech(split.probabilities, audio.sample_count)
+            return {chunk.index: chunk_speech(speech, chunk, self._margin) for chunk in split.chunks}
+        parts: dict[int, tuple[Speech, ...]] = {}
+        for chunk in split.chunks:
+            probabilities = await asyncio.to_thread(self._vad.speech_probabilities, audio.read(chunk))
+            speech = shift(find_speech(probabilities, chunk.samples), chunk.start)
+            parts[chunk.index] = chunk_speech(speech, chunk, self._margin)
+        return parts
 
     def _dispatch(self) -> None:
         """Start a chunk on each free slot for which the scheduler selects a request."""
@@ -261,6 +292,12 @@ class ScheduledTranscriptionService(TranscriptionService):
         self._arm_grace_timer()
 
     def _start_chunk(self, request: Request) -> None:
+        # A chunk with no speech part gets an empty chunk result: no worker runs it.
+        while request.pending and request.audio_preprocessing and not request.speech.get(request.pending[0].index):
+            request.results.append((request.pending.popleft(), EMPTY_RESULT))
+        if not request.pending:
+            self._complete(request)
+            return
         chunk = request.pending.popleft()
         try:
             if request.audio is None:
@@ -277,7 +314,7 @@ class ScheduledTranscriptionService(TranscriptionService):
     async def _run_chunk(self, request: Request, chunk: Chunk, audio: Audio) -> None:
         outcome: ChunkResult | Exception
         try:
-            outcome = await self._transcribe(request, audio)
+            outcome = await self._transcribe(request, chunk, audio)
         except Exception as error:
             outcome = error
         del audio
@@ -289,17 +326,26 @@ class ScheduledTranscriptionService(TranscriptionService):
             self._dispatching = False
         self._dispatch()
 
-    async def _transcribe(self, request: Request, audio: Audio) -> ChunkResult:
+    async def _transcribe(self, request: Request, chunk: Chunk, audio: Audio) -> ChunkResult:
         """Return the chunk result of the audio of one chunk (DESIGN, section 6.1.4).
 
-        A worker configuration runs the chunk on its worker, with the repetition check for a model
-        with no trait no_hallucination. A combined configuration runs the chunk on the primary and
-        the guard at the same time, and returns when both are done.
+        With the preprocessing, the workers get the joined speech parts of the chunk, and the time
+        map changes the times of their results back to times of the chunk. A worker configuration
+        runs the chunk on its worker, with the repetition check for a model with no trait
+        no_hallucination. A combined configuration runs the chunk on the primary and the guard at
+        the same time, and returns when both are done.
         """
+        duration_s = audio_duration(audio)
+        time_map: TimeMap | None = None
+        if request.audio_preprocessing:
+            parts = request.speech[chunk.index]
+            if parts != (Speech(0, chunk.samples),):
+                audio, time_map = join(audio, parts)
         selection = request.selection
         primary, guard = selection.primary, selection.guard
         if guard is None:
             result = await self._pool.run(primary.configuration_id, audio, request.language, request.prompt)
+            result = self._mapped(result, time_map)
             return result if primary.no_hallucination else remove_repetitions(result, self._repetition)
         outcomes = await asyncio.gather(
             self._pool.run(primary.configuration_id, audio, request.language, request.prompt),
@@ -312,7 +358,18 @@ class ScheduledTranscriptionService(TranscriptionService):
                 raise outcome
         if not isinstance(primary_result, ChunkResult) or not isinstance(guard_result, ChunkResult):
             raise TypeError("the worker pool gave no chunk result")
-        return combine_results(primary_result, guard_result, audio_duration(audio), self._repetition, self._guard_gap_s)
+        return combine_results(
+            self._mapped(primary_result, time_map),
+            self._mapped(guard_result, time_map),
+            duration_s,
+            self._repetition,
+            self._guard_gap_s,
+        )
+
+    @staticmethod
+    def _mapped(result: ChunkResult, time_map: TimeMap | None) -> ChunkResult:
+        """Return the result with the times of the chunk: the time map changes them after the preprocessing."""
+        return result if time_map is None else time_map.apply(result)
 
     def _chunk_ended(self, request: Request, chunk: Chunk, outcome: ChunkResult | Exception) -> None:
         self._scheduler.end(request)

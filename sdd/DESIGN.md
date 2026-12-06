@@ -355,7 +355,7 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 - The decode gets a maximum number of samples: the free memory of the request less its upload (section 6.1.3). ffmpeg gets a time limit a little longer than this number of samples. The WAV fast path compares the number of samples before it writes the file.
 - A request enters the request list at once. Its chunks are ready for the scheduler after the decode.
 
-**Split.** The maximum chunk length is `max_chunk_s` of the model of the worker.
+**Split.** The maximum chunk length is the maximum chunk length of the configuration (section 6.1.2).
 
 - Audio that is not longer than the maximum is one chunk. The splitter runs no voice activity detector on it.
 - The voice activity detector is Silero VAD v6.2 in the if-less ONNX format (opset 18). OpenVINO runs it in the main process on the device VAD_DEVICE (`CPU`). The model compiles only on the CPU plugin: the GPU and NPU plugins of the target host reject it.
@@ -367,11 +367,12 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 
 **Preprocessing.** With `audio_preprocessing` `true`, each worker gets only the speech parts of each chunk.
 
-- The voice activity detector gives the speech probabilities of the chunk. The splitter gives them for audio that it split. Else the service runs the detector on the chunk.
-- A speech part is a run of speech frames with the hysteresis of the splitter (section 6.2.5). Each part gets PREPROCESS_MARGIN (0.2 s) before and after it, inside the chunk. Parts that touch or overlap become one part.
+- The voice activity detector gives the speech probabilities of the chunk. The splitter gives them for audio that it split. Else the service runs the detector on the chunk, in a thread.
+- The service finds the speech parts of each chunk after the split. The request is ready after this step.
+- A speech part is a run of speech frames with the hysteresis of the splitter (section 6.2.5). Only the part of a speech part in the chunk counts. Each part gets PREPROCESS_MARGIN (0.2 s) before and after it, inside the chunk. Parts that touch or overlap become one part.
 - The worker gets the speech parts of the chunk, joined in their order, with no gap.
-- A time map changes each word time and each segment time of the chunk result back to the time of the chunk. The merger thus gets times of the uploaded audio.
-- A chunk with no speech part gets an empty chunk result. No worker runs it.
+- A time map changes each word time and each segment time of the chunk result back to the time of the chunk. A start time at a join goes to the part after it, an end time to the part before it. The merger thus gets times of the uploaded audio.
+- A chunk with no speech part gets an empty chunk result: no text, no language, no segments and an empty word list. No worker runs it, and it uses no slot.
 - The service applies no noise removal.
 
 **Repetition check.** Each chunk result of a worker whose model has no trait `no_hallucination` gets a check. A repetition is a phrase of REPEAT_WORDS (6) words that occurs more than REPEAT_MAX (3) times. The words are normalized: lowercase and with no punctuation.
@@ -604,7 +605,7 @@ The owner of the request calls `close` when the request ends: after the merge, a
 
 | Function | In | Out |
 | --- | --- | --- |
-| `split` (`async`) | `DecodedAudio`, `max_chunk_s` of the model of the worker | The chunks in the order of the audio |
+| `split` (`async`) | `DecodedAudio`, `max_chunk_s` of the configuration | `Split`: the chunks in the order of the audio, and the speech probabilities of the full audio, or none if the splitter did not run the detector |
 
 - The caller does not close the audio before `split` returns.
 - Audio longer than the maximum goes through the voice activity detector one time, in a thread. Then the splitter finds the silences and plans the cuts (section 6.1.4).
@@ -664,14 +665,14 @@ The splitter finds the silences with a hysteresis of the defaults of `get_speech
 **Use by the request owner.** The transcription (section 6.2.6) does these steps for each request:
 
 1. `decode` the upload with the maximum number of samples of the request. `DecodeError` gives `400` `decode_failed`. `AudioLimitError` gives `413` `request_memory_exceeded`.
-2. `split` the audio with `max_chunk_s` of the model of the worker.
+2. `split` the audio with `max_chunk_s` of the configuration. With `audio_preprocessing`, find the speech parts of each chunk (section 6.1.4).
 3. For each chunk in the order of the audio, `read` its audio and give it to `run` of the worker pool (section 6.2.3).
 4. `merge` the chunk results in the order of the chunks.
 5. `close` the audio in each case.
 
 #### 6.2.6 Transcription, selection, request list and chunk scheduler
 
-The interface is the abstract classes of `main/transcription.py`. `ScheduledTranscriptionService` of `main/service.py` implements it. The functions with `async` are coroutines of the event loop of the main process. Each step runs in that loop. The only threads are the threads of the decoder, the splitter and the worker pool.
+The interface is the abstract classes of `main/transcription.py`. `ScheduledTranscriptionService` of `main/service.py` implements it. The functions with `async` are coroutines of the event loop of the main process. Each step runs in that loop. The only threads are the threads of the decoder, the splitter, the voice activity detector of the preprocessing and the worker pool.
 
 **Transcription service.**
 
@@ -682,7 +683,7 @@ The interface is the abstract classes of `main/transcription.py`. `ScheduledTran
 
 `TranscriptionForm` has the fields `model`, `language` and `prompt` (each one or none), `priority` and `audio_preprocessing` (booleans). The api validates the other fields.
 
-`ScheduledTranscriptionService.from_config` makes the service from the configuration (section 8.2), the decoder, the splitter, the merger, the worker pool and a clock. Each worker configuration must have a worker in the pool, else `ValueError`.
+`ScheduledTranscriptionService.from_config` makes the service from the configuration (section 8.2), the decoder, the splitter, the merger, the worker pool, the voice activity detector and a clock. Each worker configuration must have a worker in the pool, else `ValueError`.
 
 **Request handle.**
 

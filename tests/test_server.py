@@ -13,6 +13,7 @@ import aiohttp
 import pytest
 
 from fake_pipeline import FakeDecoder, FakeSplitter, upload
+from fake_vad import FakeVad
 from fake_worker_pool import CAPABILITIES, FakeWorkerPool
 from gustaw_audio_service.config import Config, ServerConfig, load_config
 from gustaw_audio_service.main.merger import OverlapMerger
@@ -48,7 +49,7 @@ def _components(tmp_path: Path, pool: FakeWorkerPool, loads: list[str], fail_vad
         if fail_vad:
             raise RuntimeError("fake VAD failure")
 
-    return Components(FakeDecoder(tmp_path / "audio"), FakeSplitter(), OverlapMerger(2), pool, load_vad)
+    return Components(FakeDecoder(tmp_path / "audio"), FakeSplitter(vad=FakeVad()), OverlapMerger(2), pool, FakeVad(), load_vad)
 
 
 def test_serve_opens_after_the_load_and_stops_cleanly(tmp_path: Path) -> None:
