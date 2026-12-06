@@ -76,7 +76,7 @@ The selection has more parts than its clients use:
 
 ## Consequences
 
-- The voice client must send the ID of a configuration or an alias in `model`, and `priority`, in place of `model=auto` and `preferences` (REQ-022 and REQ-023 of the voice client). Until it changes, each of its requests gets `404` `model_not_found`: `auto` does not exist. Deploy this change only together with the change of the voice client.
+- The voice client must send the ID of a configuration or an alias in `model`, and `priority`, in place of `model=auto` and `preferences` (REQ-020 and REQ-023 of the voice client). Until it changes, each of its requests gets `404` `model_not_found`: `auto` does not exist. Deploy this change only together with the change of the voice client.
 - The RAG worker must select a configuration by its ID.
 - A combined request uses both slots for each chunk. A priority combined request locks both slots, as each priority request does now.
 - A combined request of 30 s of speech needs about 2.5 s. It does not meet QAS-001 of the voice client for 30 s. It meets QAS-001 for 10 s.
