@@ -19,7 +19,7 @@ from gustaw_audio_service.main.responses import (
     service_error,
 )
 from fake_worker_pool import FakeWorkerPool
-from gustaw_audio_service.config import EngineConfig
+from gustaw_audio_service.config import CombinedConfig, ConfigItem, EngineConfig
 from gustaw_audio_service.main.selection import Catalog
 from gustaw_audio_service.shared import WorkerPoolStoppedError
 from test_selection import MODELS, PARAKEET_CAPABILITIES, WHISPER_CAPABILITIES
@@ -117,10 +117,11 @@ def test_error_body_and_service_error() -> None:
 
 
 def test_model_entries_of_the_configurations_and_of_the_aliases() -> None:
-    configurations = {
+    configurations: dict[str, ConfigItem] = {
         item.id: item
         for item in (
             EngineConfig("whisper-turbo-gpu", "whisper", "turbo", "GPU"),
+            CombinedConfig("combo", ("parakeet-npu", "whisper-turbo-gpu")),
             EngineConfig("parakeet-npu", "parakeet", "tdt", "NPU"),
         )
     }
@@ -131,6 +132,7 @@ def test_model_entries_of_the_configurations_and_of_the_aliases() -> None:
     assert isinstance(data, list)
     assert [entry["id"] for entry in data if isinstance(entry, dict)] == [
         "whisper-turbo-gpu",
+        "combo",
         "parakeet-npu",
         "parakeet",
         "default",
@@ -146,7 +148,8 @@ def test_model_entries_of_the_configurations_and_of_the_aliases() -> None:
         "max_chunk_s": 30,
         "capabilities": ["language_detection", "prompt", "word_times"],
     }
-    assert data[1] == {
+    assert data[1] == {"id": "combo", **common, "primary": "whisper-turbo-gpu", "guard": "parakeet-npu", "max_chunk_s": 20}
+    assert data[2] == {
         "id": "parakeet-npu",
         **common,
         "engine": "parakeet",
@@ -156,5 +159,5 @@ def test_model_entries_of_the_configurations_and_of_the_aliases() -> None:
         "max_chunk_s": 20,
         "capabilities": ["word_times"],
     }
-    assert data[2] == {"id": "parakeet", **common, "alias_of": "parakeet-npu"}
-    assert data[3] == {"id": "default", **common, "alias_of": "whisper-turbo-gpu"}
+    assert data[3] == {"id": "parakeet", **common, "alias_of": "parakeet-npu"}
+    assert data[4] == {"id": "default", **common, "alias_of": "whisper-turbo-gpu"}

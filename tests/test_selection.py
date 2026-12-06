@@ -8,7 +8,7 @@ from collections.abc import Mapping
 import pytest
 
 from fake_worker_pool import FakeWorkerPool
-from gustaw_audio_service.config import EngineConfig, ModelSource
+from gustaw_audio_service.config import CombinedConfig, ConfigItem, EngineConfig, ModelSource
 from gustaw_audio_service.main.errors import InvalidValueError, ModelNotFoundError, ServiceError
 from gustaw_audio_service.main.selection import Catalog, RequestClass, select
 from gustaw_audio_service.shared import Capabilities
@@ -20,6 +20,7 @@ TURBO: str = "whisper-turbo-gpu"
 LARGE: str = "whisper-large-v3-gpu"
 PARAKEET_GPU: str = "parakeet-gpu"
 PARAKEET_NPU: str = "parakeet-npu"
+COMBO: str = "whisper-turbo-parakeet-combo"
 WORKERS: tuple[str, ...] = (TURBO, LARGE, PARAKEET_GPU, PARAKEET_NPU)
 # The maximum chunk length of the Parakeet model of the tests. It differs from Whisper.
 PARAKEET_MAX_CHUNK_S: float = 20.0
@@ -34,13 +35,14 @@ def _model(name: str, traits: tuple[str, ...], max_chunk_s: float) -> ModelSourc
 
 
 # The default set of DESIGN, section 6.1.1, "Configurations", in the order of the file.
-CONFIGURATIONS: Mapping[str, EngineConfig] = {
+CONFIGURATIONS: Mapping[str, ConfigItem] = {
     item.id: item
     for item in (
         _item(TURBO, "whisper", "turbo", "GPU"),
         _item(LARGE, "whisper", "large-v3", "GPU"),
         _item(PARAKEET_GPU, "parakeet", "tdt", "GPU"),
         _item(PARAKEET_NPU, "parakeet", "tdt", "NPU"),
+        CombinedConfig(COMBO, (TURBO, PARAKEET_NPU)),
     )
 }
 # The default aliases of DESIGN, section 6.1.1, in the order of the file.
@@ -105,6 +107,7 @@ def test_selection_of_configurations_and_aliases(
     assert selection.guard is None
     assert selection.request_class is P
     item = CONFIGURATIONS[workers[0]]
+    assert isinstance(item, EngineConfig)
     worker = selection.primary
     assert (worker.engine, worker.model, worker.backend) == (item.engine, item.model, item.backend)
     assert selection.backends == (item.backend,)
@@ -121,8 +124,44 @@ def test_the_field_priority_gives_the_class() -> None:
 def test_the_traits_are_properties_of_the_workers() -> None:
     table = catalog()
     assert [table.configurations[item].primary.no_hallucination for item in WORKERS] == [False, False, True, True]
+    assert [table.configurations[item].guard for item in WORKERS] == [None] * 4
     assert table.configurations[PARAKEET_NPU].primary.traits == ("no_hallucination",)
     assert table.configurations[TURBO].primary.traits == ()
+
+
+def test_the_combined_configuration_has_a_primary_and_a_guard() -> None:
+    table = catalog()
+    selection = select(table, COMBO, "pl", priority=False)
+    assert (selection.model_id, selection.configuration_id, selection.request_class) == (COMBO, COMBO, N)
+    assert selection.primary.configuration_id == TURBO
+    assert selection.guard is not None and selection.guard.configuration_id == PARAKEET_NPU
+    assert selection.backends == ("GPU", "NPU")
+    # The maximum chunk length is the smaller value of the two models.
+    assert selection.max_chunk_s == PARAKEET_MAX_CHUNK_S
+    assert table.configurations[COMBO].max_chunk_s == PARAKEET_MAX_CHUNK_S
+    # Each worker must know the language: Parakeet does not know ja.
+    with pytest.raises(InvalidValueError) as error:
+        select(table, COMBO, "ja")
+    assert error.value.param == "language"
+
+
+def test_the_guard_is_the_worker_with_the_trait_no_hallucination_in_each_order() -> None:
+    configurations = {**CONFIGURATIONS, COMBO: CombinedConfig(COMBO, (PARAKEET_GPU, LARGE))}
+    item = Catalog.build(configurations, MODELS, ALIASES, fake_pool()).configurations[COMBO]
+    assert item.primary.configuration_id == LARGE
+    assert item.guard is not None and item.guard.configuration_id == PARAKEET_GPU
+    assert [worker.configuration_id for worker in item.workers] == [LARGE, PARAKEET_GPU]
+
+
+@pytest.mark.parametrize(
+    "combine",
+    [(TURBO, LARGE), (PARAKEET_GPU, PARAKEET_NPU), (TURBO, "whisper-tiny")],
+    ids=["no guard", "two guards", "unknown worker"],
+)
+def test_build_rejects_a_combined_configuration_without_one_guard_and_one_primary(combine: tuple[str, str]) -> None:
+    configurations = {**CONFIGURATIONS, COMBO: CombinedConfig(COMBO, combine)}
+    with pytest.raises(ValueError, match=COMBO):
+        Catalog.build(configurations, MODELS, ALIASES, fake_pool())
 
 
 def test_selection_errors_have_the_codes_of_the_design() -> None:

@@ -324,7 +324,7 @@ The selection gives each request its configuration and its class.
 
 **Slots.** The scheduler has two slots: the GPU and the NPU. Each slot runs one chunk. A chunk that runs is never stopped. A request runs all its chunks on the slot of its worker, one chunk at a time. Thus its chunk results arrive in the order of the audio.
 
-- A chunk of a combined request runs on both slots at the same time: the primary on its slot, the guard on its slot. It starts only when both slots are free. The chunk ends when both results are there.
+- A chunk of a combined request runs on both slots at the same time: the primary on its slot, the guard on its slot. It starts only when both slots are free. The chunk ends when both results are there. A failure of one of the two chunks fails the request at this end.
 
 **Ready requests.** A request is ready when its decode and its split are done. A chunk that runs again after a failure goes first on its worker ("Failures" in section 6.1.1).
 
@@ -376,13 +376,18 @@ Result of the rules: a voice command waits for at most one chunk of another requ
 
 **Repetition check.** Each chunk result of a worker whose model has no trait `no_hallucination` gets a check. A repetition is a phrase of REPEAT_WORDS (6) words that occurs more than REPEAT_MAX (3) times. The words are normalized: lowercase and with no punctuation.
 
+- The check counts only occurrences that do not overlap, from left to right.
+- A word of only punctuation is not a word of a phrase. It goes with the occurrence before it.
+- The check uses the words of the chunk result. Without word times, it uses the words of the texts of the segments.
+- A segment that loses a word gets the text of its other words. A segment with no word left goes away.
+
 - A worker configuration: the first occurrence of each repeated phrase stays. The service removes the other occurrences from the words, the segments and the text of the chunk result. It decodes no chunk again.
 - A combined configuration: see "Combined configuration".
 
 **Combined configuration.** The service merges the two chunk results of each chunk into one chunk result. Then the merger joins the chunks as for a worker configuration.
 
 - A primary chunk result with a repetition is replaced by the guard chunk result.
-- Else the primary text stays. The service removes the primary words in each time range of at least GUARD_GAP (1 s) in which the guard has no word. The range is in the chunk, also at its start and its end. It removes these words also from the segments and the text.
+- Else the primary text stays. The service removes the primary words in each time range of at least GUARD_GAP (1 s) in which the guard has no word. The range is in the chunk, also at its start and its end. A word is in the range if its middle is in it. The service removes these words also from the segments and the text.
 - The language of the merged chunk result is the language of the primary.
 - Both chunk results need word times. Without the word times of one of them, the primary chunk result stays as it is.
 

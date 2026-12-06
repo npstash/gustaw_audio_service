@@ -24,13 +24,15 @@ from gustaw_audio_service.main.errors import (
     RequestMemoryError,
     RequestListFullError,
 )
+from gustaw_audio_service.main.chunk_results import RepetitionRule
 from gustaw_audio_service.main.merger import OverlapMerger
 from gustaw_audio_service.main.requests import SAMPLE_BYTES, RequestList
 from gustaw_audio_service.main.service import PROMPT_IGNORED, ScheduledTranscriptionService
 from gustaw_audio_service.main.transcription import RequestHandle, RequestState, TranscriptionForm
-from gustaw_audio_service.shared import Capabilities, ChunkFailedError, FailureReason
+from gustaw_audio_service.shared import Capabilities, ChunkFailedError, ChunkResult, FailureReason, Segment, Word
 from test_selection import (
     ALIASES,
+    COMBO,
     CONFIGURATIONS,
     LARGE,
     MODELS,
@@ -43,6 +45,10 @@ from test_selection import (
 )
 
 GRACE_S: float = 60.0
+# REPEAT_WORDS and REPEAT_MAX of the tests: the defaults of DESIGN.
+REPETITION: RepetitionRule = RepetitionRule(6, 3)
+# GUARD_GAP of the tests, in seconds: less than the length of one chunk of the fake decoder (10 ms).
+GUARD_GAP_S: float = 0.004
 # The time limit of each test: a request that does not end fails the test and does not stop the run.
 TEST_TIMEOUT_S: float = 10.0
 
@@ -75,6 +81,8 @@ class Harness:
             splitter=self.splitter,
             merger=OverlapMerger(2),
             pool=self.pool,
+            repetition=REPETITION,
+            guard_gap_s=GUARD_GAP_S,
             clock=self.clock,
         )
 
@@ -104,6 +112,17 @@ class Harness:
 
     async def complete(self, tag: int, index: int) -> None:
         self.pool.complete(self.call(tag, index))
+        await settle()
+
+    def call_on(self, configuration_id: str, tag: int, index: int) -> FakeCall:
+        """Return the running call of the chunk on the worker: a chunk of a combined request runs on two workers."""
+        value = chunk_tag(tag, index)
+        found = [call for call in self.pool.running() if call.tag == value and call.configuration_id == configuration_id]
+        assert len(found) == 1, f"chunk {value} does not run on {configuration_id}: {self.running()}"
+        return found[0]
+
+    async def complete_on(self, configuration_id: str, tag: int, index: int, result: ChunkResult | None = None) -> None:
+        self.pool.complete(self.call_on(configuration_id, tag, index), result)
         await settle()
 
     async def advance(self, seconds: float) -> None:
@@ -756,6 +775,8 @@ def test_a_configuration_without_a_worker_is_rejected(tmp_path: Path) -> None:
             splitter=FakeSplitter(),
             merger=OverlapMerger(2),
             pool=FakeWorkerPool({TURBO: WORKER_CAPABILITIES[TURBO]}),
+            repetition=REPETITION,
+            guard_gap_s=GUARD_GAP_S,
             clock=FakeClock(),
         )
 
@@ -783,3 +804,143 @@ def test_each_worker_of_the_configuration_must_know_the_language(tmp_path: Path)
         await settle()
 
     asyncio.run(asyncio.wait_for(main(), TEST_TIMEOUT_S))
+
+
+def _timed(words: tuple[tuple[str, float, float], ...], language: str | None) -> ChunkResult:
+    """Return a chunk result with these words (text, start, end) and one segment for each word."""
+    items = tuple(Word(start, end, text) for text, start, end in words)
+    segments = tuple(Segment(word.start, word.end, word.word) for word in items)
+    return ChunkResult(" ".join(word.word for word in items), language, segments, items)
+
+
+# A phrase of REPEAT_WORDS words.
+PHRASE: tuple[str, ...] = ("to", "jest", "bardzo", "długie", "zdanie", "testowe")
+
+
+def _repeated(times: int, language: str | None) -> ChunkResult:
+    """Return a chunk result with PHRASE times times, with word times inside one chunk of the fake decoder."""
+    texts = PHRASE * times
+    step = 0.0001
+    return _timed(tuple((text, index * step, (index + 1) * step) for index, text in enumerate(texts)), language)
+
+
+def test_a_combined_chunk_runs_on_both_slots_and_starts_only_when_both_are_free(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        gpu = await harness.submit(1, 1, LARGE)
+        combo = await harness.submit(2, 2, COMBO)
+        npu = await harness.submit(3, 1, PARAKEET_NPU)
+        # The NPU is free, but the combined request also needs the GPU: the newer request gets the NPU.
+        assert set(harness.running()) == {(LARGE, 100), (PARAKEET_NPU, 300)}
+        await harness.complete(1, 0)
+        # The GPU is free, but the NPU is not: the combined chunk waits.
+        assert harness.running() == [(PARAKEET_NPU, 300)]
+        await harness.complete(3, 0)
+        assert set(harness.running()) == {(TURBO, 200), (PARAKEET_NPU, 200)}
+        later = await harness.submit(4, 1, LARGE)
+        # The chunk ends only when both results are there: the GPU stays busy after the primary result.
+        await harness.complete_on(TURBO, 2, 0)
+        assert harness.running() == [(PARAKEET_NPU, 200)]
+        assert combo.chunks_done == 0
+        await harness.complete_on(PARAKEET_NPU, 2, 0)
+        # The combined request keeps both slots until it is complete.
+        assert set(harness.running()) == {(TURBO, 201), (PARAKEET_NPU, 201)}
+        await harness.complete_on(PARAKEET_NPU, 2, 1)
+        await harness.complete_on(TURBO, 2, 1)
+        result = await combo.result()
+        # Without word times, the primary result stays.
+        assert result.text == "c200 c201"
+        assert tuple(combo.configurations) == (TURBO, PARAKEET_NPU)
+        assert harness.splitter.calls[1] == (2, 20)
+        assert harness.running() == [(LARGE, 400)]
+        await harness.complete(4, 0)
+        for handle in (gpu, npu, later):
+            await handle.result()
+
+    _run(tmp_path, body)
+
+
+def test_a_combined_request_merges_the_primary_and_the_guard_of_each_chunk(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        handle = await harness.submit(1, 2, COMBO, priority=True)
+        # Chunk 0: the guard has no word after 4.5 ms; the chunk is 10 ms long. The primary word in this gap goes.
+        primary = _timed((("Ala", 0.0, 0.002), ("ma", 0.003, 0.0045), ("Amen.", 0.006, 0.009)), "pl")
+        guard = _timed((("ala", 0.0, 0.002), ("ma", 0.0025, 0.0045)), None)
+        await harness.complete_on(PARAKEET_NPU, 1, 0, guard)
+        await harness.complete_on(TURBO, 1, 0, primary)
+        # Chunk 1: the primary repeats a phrase: the guard result replaces it, with the language of the primary.
+        guard = _timed((("kot", 0.0, 0.004), ("śpi", 0.005, 0.009)), None)
+        await harness.complete_on(TURBO, 1, 1, _repeated(4, "pl"))
+        await harness.complete_on(PARAKEET_NPU, 1, 1, guard)
+        result = await handle.result()
+        assert result.text == "Ala ma kot śpi"
+        assert [segment.language for segment in result.segments] == ["pl"] * 4
+        assert result.language == "pl"
+        assert tuple(handle.configurations) == (TURBO, PARAKEET_NPU)
+
+    _run(tmp_path, body)
+
+
+def test_the_repetition_check_runs_only_for_a_model_without_no_hallucination(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        whisper = await harness.submit(1, 1, TURBO, priority=True)
+        await harness.complete_on(TURBO, 1, 0, _repeated(5, "pl"))
+        assert (await whisper.result()).text == " ".join(PHRASE)
+        parakeet = await harness.submit(2, 1, PARAKEET_GPU, priority=True)
+        await harness.complete_on(PARAKEET_GPU, 2, 0, _repeated(5, None))
+        assert (await parakeet.result()).text == " ".join(PHRASE * 5)
+
+    _run(tmp_path, body)
+
+
+def test_the_grace_keeps_a_combined_normal_request_from_both_slots(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        priority = await harness.submit(1, 1, COMBO, priority=True)
+        combo = await harness.submit(2, 1, COMBO)
+        npu = await harness.submit(3, 1, PARAKEET_NPU)
+        # The priority request runs on both slots; the other requests wait.
+        assert set(harness.running()) == {(TURBO, 100), (PARAKEET_NPU, 100)}
+        await harness.complete_on(TURBO, 1, 0)
+        assert harness.running() == [(PARAKEET_NPU, 100)]
+        await harness.complete_on(PARAKEET_NPU, 1, 0)
+        await priority.result()
+        # The grace keeps the combined normal request from the NPU too; the request for the NPU runs.
+        assert harness.service.scheduler.grace_remaining() == GRACE_S
+        assert harness.running() == [(PARAKEET_NPU, 300)]
+        await harness.complete(3, 0)
+        await npu.result()
+        assert harness.running() == []
+        await harness.advance(GRACE_S)
+        assert set(harness.running()) == {(TURBO, 200), (PARAKEET_NPU, 200)}
+        await harness.complete_on(TURBO, 2, 0)
+        await harness.complete_on(PARAKEET_NPU, 2, 0)
+        await combo.result()
+
+    _run(tmp_path, body)
+
+
+def test_a_failed_guard_chunk_fails_the_combined_request_when_both_chunks_end(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        combo = await harness.submit(1, 2, COMBO)
+        waiting_combo = await harness.submit(2, 1, COMBO)
+        harness.decoder.gates.close(3)
+        decoding = await harness.submit(3, 1, PARAKEET_NPU)
+        failure = ChunkFailedError(PARAKEET_NPU, FailureReason.LOAD_FAILED, "no model", 1)
+        harness.pool.fail(harness.call_on(PARAKEET_NPU, 1, 0), failure)
+        await settle()
+        # The primary chunk still runs: the request has not failed yet, and both slots stay busy.
+        assert combo.status is RequestState.RUNNING
+        assert harness.service.scheduler.busy("NPU") is not None
+        await harness.complete_on(TURBO, 1, 0)
+        with pytest.raises(RequestChunkFailedError) as caught:
+            await combo.result()
+        assert caught.value.cause.configuration_id == PARAKEET_NPU
+        # With load_failed, the ready requests with that worker fail too; a request that decodes does not.
+        with pytest.raises(RequestChunkFailedError):
+            await waiting_combo.result()
+        harness.decoder.gates.open(3)
+        await settle()
+        await harness.complete(3, 0)
+        await decoding.result()
+        assert 101 not in harness.started()
+
+    _run(tmp_path, body)

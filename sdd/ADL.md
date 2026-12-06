@@ -159,3 +159,6 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261205-07 Opus-5.5 de327d38fd36 An upload over the free memory of its class, or decoded audio over the free memory less the upload, gives 413 request_memory_exceeded; this replaces audio_too_long
 - 20261205-08 Nestor de327d38fd36 The container has a memory limit of 20 GiB and no swap
 - 20261206-01 Nestor a783fb5184da The configuration whisper-turbo-parakeet-combo, the request fields audio_preprocessing and priority, aliases in place of open configurations and labels, greedy decoding with a repetition check (ADR-20261206-combo_and_simplified_selection)
+- 20261206-02 Opus-5.5 e4b81631ba1c The repetition check counts only the occurrences of a phrase that do not overlap
+- 20261206-03 Opus-5.5 e4b81631ba1c A primary word is in a gap of the guard if the middle of the word is in the gap
+- 20261206-04 Opus-5.5 e4b81631ba1c A failure of the primary or the guard chunk fails the combined request when both chunks ended

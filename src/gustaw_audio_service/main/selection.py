@@ -9,7 +9,7 @@ import enum
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from gustaw_audio_service.config import NO_HALLUCINATION, EngineConfig, ModelSource
+from gustaw_audio_service.config import NO_HALLUCINATION, CombinedConfig, ConfigItem, EngineConfig, ModelSource
 from gustaw_audio_service.main.errors import InvalidValueError, ModelNotFoundError
 from gustaw_audio_service.main.worker_pool import WorkerPool
 from gustaw_audio_service.shared import Capabilities
@@ -125,6 +125,21 @@ def _worker(item: EngineConfig, models: Mapping[str, ModelSource], pool: WorkerP
     )
 
 
+def _combined(item: CombinedConfig, workers: Mapping[str, Worker]) -> Configuration:
+    """Return the combined configuration: the guard is the worker whose model has the trait NO_HALLUCINATION."""
+    named = [workers.get(worker_id) for worker_id in item.combine]
+    found = [worker for worker in named if worker is not None]
+    if len(found) != 2:
+        raise ValueError(f"the combined configuration {item.id!r} does not name two worker configurations")
+    guards = [worker for worker in found if worker.no_hallucination]
+    others = [worker for worker in found if not worker.no_hallucination]
+    if len(guards) != 1 or len(others) != 1:
+        raise ValueError(
+            f"the combined configuration {item.id!r} needs exactly one worker with the trait {NO_HALLUCINATION}"
+        )
+    return Configuration(item.id, primary=others[0], guard=guards[0])
+
+
 @dataclass(frozen=True)
 class Catalog:
     """The configurations in the order of the configuration file, and the aliases."""
@@ -135,7 +150,7 @@ class Catalog:
     @classmethod
     def build(
         cls,
-        configurations: Mapping[str, EngineConfig],
+        configurations: Mapping[str, ConfigItem],
         models: Mapping[str, ModelSource],
         aliases: Mapping[str, str],
         pool: WorkerPool,
@@ -143,9 +158,18 @@ class Catalog:
         """Make the catalog.
 
         Raise ValueError for a worker configuration with no worker in the pool, for a model of a
-        configuration with no max_chunk_s, and for an alias of an unknown configuration.
+        configuration with no max_chunk_s, for a combined configuration that does not have
+        exactly one worker with the trait NO_HALLUCINATION, and for an alias of an unknown configuration.
         """
-        items = {item.id: Configuration(item.id, _worker(item, models, pool)) for item in configurations.values()}
+        workers = {
+            item.id: _worker(item, models, pool) for item in configurations.values() if isinstance(item, EngineConfig)
+        }
+        items: dict[str, Configuration] = {}
+        for item in configurations.values():
+            if isinstance(item, CombinedConfig):
+                items[item.id] = _combined(item, workers)
+            else:
+                items[item.id] = Configuration(item.id, workers[item.id])
         for alias, target in aliases.items():
             if target not in items:
                 raise ValueError(f"the alias {alias!r} names the unknown configuration {target!r}")

@@ -12,7 +12,8 @@ import asyncio
 import dataclasses
 from collections.abc import Mapping, Sequence
 
-from gustaw_audio_service.config import Config, EngineConfig, ModelSource
+from gustaw_audio_service.config import Config, ConfigItem, ModelSource
+from gustaw_audio_service.main.chunk_results import RepetitionRule, combine_results, remove_repetitions
 from gustaw_audio_service.main.chunks import Chunk
 from gustaw_audio_service.main.clock import Clock, LoopClock
 from gustaw_audio_service.main.decoder import AudioLimitError, DecodeError, Decoder
@@ -34,7 +35,7 @@ from gustaw_audio_service.main.transcription import (
     TranscriptionService,
 )
 from gustaw_audio_service.main.worker_pool import WorkerPool
-from gustaw_audio_service.shared import Audio, ChunkFailedError, ChunkResult, FailureReason
+from gustaw_audio_service.shared import Audio, ChunkFailedError, ChunkResult, FailureReason, audio_duration
 
 # The code of the warning for a prompt that a worker of the request does not support.
 PROMPT_IGNORED: str = "prompt_ignored"
@@ -96,12 +97,13 @@ class ScheduledTranscriptionService(TranscriptionService):
 
     configurations are the configurations, models the models and aliases the aliases of the
     configuration file. Each worker configuration must have a worker of the pool, else
-    ValueError. grace_s is PRIORITY_GRACE.
+    ValueError. grace_s is PRIORITY_GRACE. repetition holds REPEAT_WORDS and REPEAT_MAX, and
+    guard_gap_s is GUARD_GAP.
     """
 
     def __init__(
         self,
-        configurations: Mapping[str, EngineConfig],
+        configurations: Mapping[str, ConfigItem],
         models: Mapping[str, ModelSource],
         aliases: Mapping[str, str],
         requests: RequestList,
@@ -110,8 +112,12 @@ class ScheduledTranscriptionService(TranscriptionService):
         splitter: Splitter,
         merger: Merger,
         pool: WorkerPool,
+        repetition: RepetitionRule,
+        guard_gap_s: float,
         clock: Clock | None = None,
     ) -> None:
+        self._repetition = repetition
+        self._guard_gap_s = guard_gap_s
         self._catalog = Catalog.build(configurations, models, aliases, pool)
         self._requests = requests
         self._clock = clock if clock is not None else LoopClock()
@@ -154,6 +160,8 @@ class ScheduledTranscriptionService(TranscriptionService):
             splitter=splitter,
             merger=merger,
             pool=pool,
+            repetition=RepetitionRule(config.repetition.words, config.repetition.max),
+            guard_gap_s=config.combine.guard_gap_s,
             clock=clock,
         )
 
@@ -282,9 +290,29 @@ class ScheduledTranscriptionService(TranscriptionService):
         self._dispatch()
 
     async def _transcribe(self, request: Request, audio: Audio) -> ChunkResult:
-        """Return the chunk result of the audio of one chunk on the worker of the request."""
+        """Return the chunk result of the audio of one chunk (DESIGN, section 6.1.4).
+
+        A worker configuration runs the chunk on its worker, with the repetition check for a model
+        with no trait no_hallucination. A combined configuration runs the chunk on the primary and
+        the guard at the same time, and returns when both are done.
+        """
         selection = request.selection
-        return await self._pool.run(selection.primary.configuration_id, audio, request.language, request.prompt)
+        primary, guard = selection.primary, selection.guard
+        if guard is None:
+            result = await self._pool.run(primary.configuration_id, audio, request.language, request.prompt)
+            return result if primary.no_hallucination else remove_repetitions(result, self._repetition)
+        outcomes = await asyncio.gather(
+            self._pool.run(primary.configuration_id, audio, request.language, request.prompt),
+            self._pool.run(guard.configuration_id, audio, request.language, request.prompt),
+            return_exceptions=True,
+        )
+        primary_result, guard_result = outcomes
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+        if not isinstance(primary_result, ChunkResult) or not isinstance(guard_result, ChunkResult):
+            raise TypeError("the worker pool gave no chunk result")
+        return combine_results(primary_result, guard_result, audio_duration(audio), self._repetition, self._guard_gap_s)
 
     def _chunk_ended(self, request: Request, chunk: Chunk, outcome: ChunkResult | Exception) -> None:
         self._scheduler.end(request)

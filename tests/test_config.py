@@ -10,6 +10,7 @@ from ruamel.yaml import YAML
 from gustaw_audio_service.config import (
     CONFIG_FILE,
     CONFIG_FOLDER,
+    CombinedConfig,
     DEFAULT_CONFIG_PATH,
     VAD_MODEL,
     Config,
@@ -55,6 +56,8 @@ def test_default_config_has_the_design_defaults() -> None:
     assert (config.decode.concurrency, config.decode.max_upload_mb) == (1, 300)
     assert (config.split.overlap_s, config.split.min_silence_s, config.split.vad_device) == (4, 0.3, "CPU")
     assert config.merge.min_match_words == 2
+    assert (config.repetition.words, config.repetition.max) == (6, 3)
+    assert config.combine.guard_gap_s == 1
     assert config.jobs.result_ttl_s == 3600
     assert (config.speakers.provider, config.speakers.min_sample_s) == ("none", 3)
     assert config.persona_db.url == "http://127.0.0.1:38446"
@@ -69,7 +72,13 @@ def test_default_config_has_the_design_configurations() -> None:
         "parakeet-npu": ("parakeet", "parakeet-tdt-0.6b-v3", "NPU"),
     }
     # The order of the file is the order of the configurations.
+    assert list(config.configurations) == [*expected, "whisper-turbo-parakeet-combo"]
     assert list(config.worker_configurations) == list(expected)
+    assert config.combined_configurations == {
+        "whisper-turbo-parakeet-combo": CombinedConfig(
+            "whisper-turbo-parakeet-combo", ("whisper-turbo-gpu", "parakeet-npu")
+        )
+    }
     for config_id, values in expected.items():
         item = config.worker_configurations[config_id]
         assert (item.engine, item.model, item.backend) == values
@@ -218,6 +227,75 @@ def _break_no_configurations(data: Data) -> None:
     data["configurations"] = {}
 
 
+def _combo(data: Data) -> Data:
+    return _section(data, "configurations", "whisper-turbo-parakeet-combo")
+
+
+def _break_combine_with_one_id(data: Data) -> None:
+    _combo(data)["combine"] = ["whisper-turbo-gpu"]
+
+
+def _break_combine_with_three_ids(data: Data) -> None:
+    _combo(data)["combine"] = ["whisper-turbo-gpu", "parakeet-npu", "parakeet-gpu"]
+
+
+def _break_combine_type(data: Data) -> None:
+    _combo(data)["combine"] = "whisper-turbo-gpu"
+
+
+def _break_combine_of_an_unknown_configuration(data: Data) -> None:
+    _combo(data)["combine"] = ["whisper-turbo-gpu", "parakeet-tpu"]
+
+
+def _break_combine_of_a_combined_configuration(data: Data) -> None:
+    _section(data, "configurations")["combo-2"] = {"combine": ["whisper-turbo-parakeet-combo", "parakeet-npu"]}
+
+
+def _break_combine_on_one_backend(data: Data) -> None:
+    _combo(data)["combine"] = ["whisper-turbo-gpu", "parakeet-gpu"]
+
+
+def _break_combine_with_two_guards(data: Data) -> None:
+    _combo(data)["combine"] = ["parakeet-gpu", "parakeet-npu"]
+
+
+def _break_combine_with_no_guard(data: Data) -> None:
+    del _section(data, "models", "parakeet-tdt-0.6b-v3")["traits"]
+
+
+def _break_caching_on_a_combined_configuration(data: Data) -> None:
+    _combo(data)["runtime_layer_caching"] = False
+
+
+def _break_engine_on_a_combined_configuration(data: Data) -> None:
+    _combo(data)["engine"] = "whisper"
+
+
+def _break_only_combined_configurations(data: Data) -> None:
+    data["configurations"] = {"combo": {"combine": ["whisper-turbo-gpu", "parakeet-npu"]}}
+    data["aliases"] = {"default": "combo"}
+
+
+def _break_repetition_words_zero(data: Data) -> None:
+    _section(data, "repetition")["words"] = 0
+
+
+def _break_repetition_max_type(data: Data) -> None:
+    _section(data, "repetition")["max"] = 3.5
+
+
+def _break_missing_repetition(data: Data) -> None:
+    del data["repetition"]
+
+
+def _break_guard_gap_zero(data: Data) -> None:
+    _section(data, "combine")["guard_gap_s"] = 0
+
+
+def _break_missing_combine(data: Data) -> None:
+    del data["combine"]
+
+
 def _break_short_revision(data: Data) -> None:
     _section(data, "models", "whisper-large-v3")["revision"] = "main"
 
@@ -300,6 +378,22 @@ BREAKS: list[Callable[[Data], None]] = [
     _break_no_aliases,
     _break_alias_type,
     _break_no_configurations,
+    _break_combine_with_one_id,
+    _break_combine_with_three_ids,
+    _break_combine_type,
+    _break_combine_of_an_unknown_configuration,
+    _break_combine_of_a_combined_configuration,
+    _break_combine_on_one_backend,
+    _break_combine_with_two_guards,
+    _break_combine_with_no_guard,
+    _break_caching_on_a_combined_configuration,
+    _break_engine_on_a_combined_configuration,
+    _break_only_combined_configurations,
+    _break_repetition_words_zero,
+    _break_repetition_max_type,
+    _break_missing_repetition,
+    _break_guard_gap_zero,
+    _break_missing_combine,
     _break_short_revision,
     _break_missing_vad,
     _break_files_type,
@@ -343,11 +437,12 @@ def test_parakeet_window_limits_only_parakeet() -> None:
 
 def test_traits_are_optional_and_an_unused_model_needs_no_max_chunk_s() -> None:
     data = copy.deepcopy(_default_data())
-    del _section(data, "models", "parakeet-tdt-0.6b-v3")["traits"]
+    # The default file gives whisper-large-v3-turbo no key traits.
+    assert "traits" not in _section(data, "models", "whisper-large-v3-turbo")
     _section(data, "models", "whisper-large-v3")["traits"] = []
     _section(data, "models")["unused"] = {"repo": "a/b", "revision": "0" * 40}
     config = parse_config(data)
-    assert config.models["parakeet-tdt-0.6b-v3"].traits == ()
+    assert config.models["whisper-large-v3-turbo"].traits == ()
     assert config.models["whisper-large-v3"].traits == ()
     assert (config.models["unused"].traits, config.models["unused"].max_chunk_s) == ((), None)
 
@@ -369,16 +464,24 @@ def test_a_worker_configuration_can_replace_runtime_layer_caching() -> None:
 
 def test_aliases_keep_the_order_of_the_file_and_can_name_each_configuration() -> None:
     data = copy.deepcopy(_default_data())
-    _section(data, "aliases")["default"] = "parakeet-npu"
+    _section(data, "aliases")["default"] = "whisper-turbo-parakeet-combo"
     _section(data, "aliases")["large"] = "whisper-large-v3-gpu"
     config = parse_config(data)
     assert config.aliases == {
         "whisper": "whisper-turbo-gpu",
         "parakeet": "parakeet-gpu",
-        "default": "parakeet-npu",
+        "default": "whisper-turbo-parakeet-combo",
         "large": "whisper-large-v3-gpu",
     }
     assert list(config.aliases) == ["whisper", "parakeet", "default", "large"]
+
+
+def test_the_guard_of_a_combined_configuration_can_be_first() -> None:
+    data = copy.deepcopy(_default_data())
+    _combo(data)["combine"] = ["parakeet-npu", "whisper-large-v3-gpu"]
+    config = parse_config(data)
+    combined = config.combined_configurations["whisper-turbo-parakeet-combo"]
+    assert combined.combine == ("parakeet-npu", "whisper-large-v3-gpu")
 
 
 def test_missing_file_raises_config_error(tmp_path: Path) -> None:

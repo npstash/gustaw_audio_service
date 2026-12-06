@@ -6,6 +6,7 @@ server:
   port: 38445              # SERVICE_PORT
 
 # A worker configuration has the engine, the model and the backend of one worker process.
+# A combined configuration has only "combine".
 # "model" is a key of "models" (sdd/DESIGN.md, section 6.1.1).
 # A worker can replace workers.runtime_layer_caching with its own "runtime_layer_caching".
 configurations:
@@ -27,6 +28,10 @@ configurations:
     engine: parakeet
     model: parakeet-tdt-0.6b-v3
     backend: NPU
+  # A combined configuration names two worker configurations on different backends. The worker
+  # whose model has the trait no_hallucination is the guard; the other one is the primary.
+  whisper-turbo-parakeet-combo:
+    combine: [whisper-turbo-gpu, parakeet-npu]
 
 # Each alias is a name of a configuration. The alias default is required.
 aliases:
@@ -93,6 +98,13 @@ split:
 
 merge:
   min_match_words: 2       # MERGE_MIN_MATCH_WORDS
+
+repetition:
+  words: 6                 # REPEAT_WORDS
+  max: 3                   # REPEAT_MAX
+
+combine:
+  guard_gap_s: 1           # GUARD_GAP
 
 jobs:
   result_ttl_s: 3600       # JOB_RESULT_TTL

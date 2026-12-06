@@ -85,6 +85,22 @@ class EngineConfig:
 
 
 @dataclass(frozen=True)
+class CombinedConfig:
+    """A combined configuration: two worker configurations on different backends.
+
+    combine holds the IDs of the two worker configurations, in the order of the file. The worker
+    whose model has the trait NO_HALLUCINATION is the guard; the other one is the primary.
+    """
+
+    id: str
+    combine: tuple[str, str]
+
+
+# A configuration of the file: a worker configuration or a combined configuration.
+type ConfigItem = EngineConfig | CombinedConfig
+
+
+@dataclass(frozen=True)
 class WorkersConfig:
     chunk_timeout_s: float
     # RUNTIME_LAYER_CACHING: the OpenVINO model cache (CACHE_DIR) of a worker with no own value.
@@ -139,6 +155,19 @@ class MergeConfig:
 
 
 @dataclass(frozen=True)
+class RepetitionConfig:
+    # REPEAT_WORDS: the number of words of a phrase. REPEAT_MAX: the number of occurrences above which it is a repetition.
+    words: int
+    max: int
+
+
+@dataclass(frozen=True)
+class CombineConfig:
+    # GUARD_GAP: the minimum time with no guard word in which the primary words are removed.
+    guard_gap_s: float
+
+
+@dataclass(frozen=True)
 class JobsConfig:
     result_ttl_s: float
 
@@ -157,7 +186,7 @@ class PersonaDbConfig:
 @dataclass(frozen=True)
 class Config:
     server: ServerConfig
-    configurations: Mapping[str, EngineConfig]
+    configurations: Mapping[str, ConfigItem]
     # Each alias with the ID of its configuration, in the order of the file.
     aliases: Mapping[str, str]
     models: Mapping[str, ModelSource]
@@ -167,6 +196,8 @@ class Config:
     decode: DecodeConfig
     split: SplitConfig
     merge: MergeConfig
+    repetition: RepetitionConfig
+    combine: CombineConfig
     jobs: JobsConfig
     speakers: SpeakersConfig
     persona_db: PersonaDbConfig
@@ -174,7 +205,12 @@ class Config:
     @property
     def worker_configurations(self) -> Mapping[str, EngineConfig]:
         """Return the worker configurations in the order of the file."""
-        return self.configurations
+        return {key: item for key, item in self.configurations.items() if isinstance(item, EngineConfig)}
+
+    @property
+    def combined_configurations(self) -> Mapping[str, CombinedConfig]:
+        """Return the combined configurations in the order of the file."""
+        return {key: item for key, item in self.configurations.items() if isinstance(item, CombinedConfig)}
 
 
 class _Section:
@@ -271,7 +307,9 @@ def _model(name: str, section: _Section) -> ModelSource:
     return ModelSource(name=name, repo=repo, revision=revision, files=files, traits=traits, max_chunk_s=max_chunk_s)
 
 
-def _configuration(config_id: str, section: _Section) -> EngineConfig:
+def _configuration(config_id: str, section: _Section) -> ConfigItem:
+    if section.has("combine"):
+        return _combined(config_id, section)
     engine = section.string("engine", ENGINES)
     model = section.string("model")
     backend = section.string("backend", BACKENDS)
@@ -280,6 +318,36 @@ def _configuration(config_id: str, section: _Section) -> EngineConfig:
     if backend not in ENGINE_BACKENDS[engine]:
         raise ConfigError(f"configurations.{config_id}.backend: {engine} cannot run on {backend}")
     return EngineConfig(id=config_id, engine=engine, model=model, backend=backend, runtime_layer_caching=caching)
+
+
+def _combined(config_id: str, section: _Section) -> CombinedConfig:
+    if section.has("runtime_layer_caching"):
+        raise ConfigError(
+            f"configurations.{config_id}.runtime_layer_caching: a combined configuration cannot have this key"
+        )
+    ids = section.strings("combine")
+    section.close()
+    if len(ids) != 2:
+        raise ConfigError(f"configurations.{config_id}.combine: expected two IDs of worker configurations")
+    return CombinedConfig(id=config_id, combine=(ids[0], ids[1]))
+
+
+def _check_combined(
+    item: CombinedConfig, configurations: Mapping[str, ConfigItem], models: Mapping[str, ModelSource]
+) -> None:
+    """Raise ConfigError if the combined configuration does not name two workers as DESIGN, section 8.2, asks."""
+    key = f"configurations.{item.id}.combine"
+    workers: list[EngineConfig] = []
+    for worker_id in item.combine:
+        worker = configurations.get(worker_id)
+        if not isinstance(worker, EngineConfig):
+            raise ConfigError(f"{key}: {worker_id!r} is not an ID of a worker configuration")
+        workers.append(worker)
+    if workers[0].backend == workers[1].backend:
+        raise ConfigError(f"{key}: the two worker configurations must be on different backends")
+    guards = [worker for worker in workers if NO_HALLUCINATION in models[worker.model].traits]
+    if len(guards) != 1:
+        raise ConfigError(f"{key}: exactly one of the two models must have the trait {NO_HALLUCINATION}")
 
 
 def _check_model(item: EngineConfig, models: Mapping[str, ModelSource]) -> None:
@@ -334,7 +402,13 @@ def parse_config(data: object) -> Config:
     if not configurations:
         raise ConfigError("configurations: expected at least one configuration")
     for item in configurations.values():
-        _check_model(item, models)
+        if isinstance(item, EngineConfig):
+            _check_model(item, models)
+    if not any(isinstance(item, EngineConfig) for item in configurations.values()):
+        raise ConfigError("configurations: expected at least one worker configuration")
+    for item in configurations.values():
+        if isinstance(item, CombinedConfig):
+            _check_combined(item, configurations, models)
 
     aliases_section = root.section("aliases")
     aliases = {alias: aliases_section.string(alias) for alias in aliases_section.keys()}
@@ -385,6 +459,14 @@ def parse_config(data: object) -> Config:
     merge = MergeConfig(min_match_words=merge_section.integer("min_match_words"))
     merge_section.close()
 
+    repetition_section = root.section("repetition")
+    repetition = RepetitionConfig(words=repetition_section.integer("words"), max=repetition_section.integer("max"))
+    repetition_section.close()
+
+    combine_section = root.section("combine")
+    combine = CombineConfig(guard_gap_s=combine_section.number("guard_gap_s"))
+    combine_section.close()
+
     jobs_section = root.section("jobs")
     jobs = JobsConfig(result_ttl_s=jobs_section.number("result_ttl_s"))
     jobs_section.close()
@@ -412,6 +494,8 @@ def parse_config(data: object) -> Config:
         decode=decode,
         split=split,
         merge=merge,
+        repetition=repetition,
+        combine=combine,
         jobs=jobs,
         speakers=speakers,
         persona_db=persona_db,

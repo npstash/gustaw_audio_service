@@ -86,8 +86,8 @@ def service_error(error: BaseException) -> ServiceError:
 def model_entries(catalog: Catalog, created: int) -> JsonObject:
     """Return the OpenAI list form of the configurations, then of the aliases (DESIGN, section 6.1.1).
 
-    A worker configuration has the properties of its worker. An alias has the ID of its
-    configuration. created is the start time of the service in Unix seconds.
+    A worker configuration has the properties of its worker. A combined configuration has its
+    primary, its guard and its maximum chunk length. An alias has the ID of its configuration. created is the start time of the service in Unix seconds.
     """
     data: list[JsonValue] = []
 
@@ -95,6 +95,16 @@ def model_entries(catalog: Catalog, created: int) -> JsonObject:
         return {"id": model_id, "object": "model", "created": created, "owned_by": OWNER}
 
     for item in catalog.configurations.values():
+        if item.guard is not None:
+            data.append(
+                {
+                    **entry(item.id),
+                    "primary": item.primary.configuration_id,
+                    "guard": item.guard.configuration_id,
+                    "max_chunk_s": item.max_chunk_s,
+                }
+            )
+            continue
         worker = item.primary
         traits: list[JsonValue] = list(worker.traits)
         names: list[JsonValue] = list(worker.capabilities.names())

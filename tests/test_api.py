@@ -26,6 +26,7 @@ from gustaw_audio_service.main.service import ScheduledTranscriptionService
 from gustaw_audio_service.shared import ChunkFailedError, FailureReason, WorkerPoolStoppedError
 from test_selection import (
     ALIASES,
+    COMBO,
     CONFIGURATIONS,
     LARGE,
     MODELS,
@@ -269,6 +270,18 @@ def test_the_field_priority_sets_the_class_of_the_request(tmp_path: Path) -> Non
         assert [request.request_class for request in harness.service.requests.requests] == [item[2] for item in cases]
 
     _run(tmp_path, body)
+
+
+def test_a_combined_result_lists_the_primary_then_the_guard(tmp_path: Path) -> None:
+    async def body(harness: Harness) -> None:
+        fields = {"model": COMBO, "response_format": "verbose_json"}
+        response = await harness.post("/v1/audio/transcriptions", fields, upload(1, 1))
+        assert response.status == 200
+        result = await response.json()
+        assert (result["text"], result["model"]) == ("c100", [TURBO, PARAKEET_NPU])
+        assert sorted(call.configuration_id for call in harness.pool.calls) == sorted([TURBO, PARAKEET_NPU])
+
+    _run(tmp_path, body, auto_complete=True)
 
 
 def test_a_body_that_is_not_a_multipart_form_gives_400(tmp_path: Path) -> None:
@@ -545,6 +558,13 @@ def test_models_lists_the_configurations_then_the_aliases(tmp_path: Path) -> Non
         assert entries[PARAKEET_NPU]["traits"] == ["no_hallucination"]
         assert entries[PARAKEET_NPU]["max_chunk_s"] == PARAKEET_MAX_CHUNK_S
         assert entries[PARAKEET_NPU]["capabilities"] == ["word_times"]
+        assert entries[COMBO] == {
+            "id": COMBO,
+            **common,
+            "primary": TURBO,
+            "guard": PARAKEET_NPU,
+            "max_chunk_s": PARAKEET_MAX_CHUNK_S,
+        }
         for alias, target in ALIASES.items():
             assert entries[alias] == {"id": alias, **common, "alias_of": target}
 
