@@ -167,3 +167,4 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261206-07 Opus-5.5 ed6741eca073 The section engines of the configuration file gives the engine provider of each engine name as <module>:<class>; the code outside the provider modules uses no engine name
 - 20261206-08 Opus-5.5 ed6741eca073 Each engine provider class declares its backends and its chunk limit; the configuration validation reads them from the provider
 - 20261206-09 Opus-5.5 0733995fb17f The key of the model of the voice activity detector is the configuration value split.vad_model
+- 20261207-01 Opus-5.5 373efef31755 The warning prompt_ignored comes only when the worker of the request, or the primary of a combined configuration, has no prompt capability; this changes 20261130-31

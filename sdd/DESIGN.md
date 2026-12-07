@@ -182,7 +182,7 @@ The body is `multipart/form-data`. Other content types give `400` `invalid_value
 - The body is at most MAX_UPLOAD (300 MB) and FORM_OVERHEAD (1 MiB). One MB of MAX_UPLOAD is 1 048 576 bytes.
 - The service accepts each value of `speakers`. The result has no speaker fields: the speakers are not implemented ([#1](https://github.com/npstash/gustaw_audio_service/issues/1)).
 
-A function that the worker of the request does not support is not an error. The result says that it was not possible. A `prompt` for a worker with no `prompt` capability has no effect. The result then gets a warning with the code `prompt_ignored`.
+A function that the worker of the request does not support is not an error. The result says that it was not possible. A `prompt` for a worker with no `prompt` capability has no effect. If the worker of the request, or the primary of a combined configuration, has no `prompt` capability, the result gets a warning with the code `prompt_ignored`. A guard without the capability gives no warning: the text comes from the primary.
 
 **Result.** `verbose_json` returns:
 
@@ -193,7 +193,7 @@ A function that the worker of the request does not support is not an error. The 
 | `duration` | yes | The length of the audio in seconds. |
 | `segments` | yes | A list. Each segment has `start`, `end`, `text` and `language`. |
 | `model` | no | A list with the configuration ID of each worker that did the work: one item, or two items for a combined configuration (primary, then guard). |
-| `warnings` | no | A list. Each warning has `code` and `message`. The codes: `overlap_text_kept` (a merge kept the text of an overlap two times), `prompt_ignored` (the worker of the request has no `prompt` capability). |
+| `warnings` | no | A list. Each warning has `code` and `message`. The codes: `overlap_text_kept` (a merge kept the text of an overlap two times), `prompt_ignored` (the worker of the request, or the primary of a combined configuration, has no `prompt` capability). |
 | `speakers_status` | no | Only on request. `done` or `not_possible`, with a `reason`. |
 | `speakers` | no | Only on request. A list. Each entry has a label of this result (`S1`), `identity` (the ID in Persona DB, or `null`), `metadata` (or `null`) and `score`. |
 | `dialogue` | no | Only for `diarize`. A list of turns. Each turn has `speaker`, `start`, `end` and `text`. |
@@ -765,7 +765,7 @@ The transcription asks the scheduler after each change: a request is ready, a ch
 **Chunks.** The transcription reads the audio of a chunk, applies the preprocessing of section 6.1.4 if the request asks for it, and calls `run` of the worker pool with the worker of the request, the request language and the prompt. For a combined request, it calls `run` for the primary and for the guard at the same time. Then it applies the time map, the repetition check and the merge of a combined configuration (section 6.1.4). Each chunk detects its own language if the request has no language.
 
 - A chunk result of an ended request is ignored. The chunk keeps its slot until it ends.
-- After the last chunk result, the merger gives the transcript. With a prompt and a worker with no `prompt` capability, the transcript gets the warning `prompt_ignored`.
+- After the last chunk result, the merger gives the transcript. With a prompt and a worker or a primary with no `prompt` capability, the transcript gets the warning `prompt_ignored`.
 - `ChunkFailedError` fails the request with `RequestChunkFailedError`. With the reason `load_failed`, each ready request of that worker fails too, with zero runs.
 
 ## 7. Key flows

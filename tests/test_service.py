@@ -880,6 +880,17 @@ def test_a_combined_chunk_runs_on_both_slots_and_starts_only_when_both_are_free(
     _run(tmp_path, body)
 
 
+def test_a_prompt_with_a_guard_without_the_capability_gives_no_warning(tmp_path: Path) -> None:
+    """The primary of COMBO supports the prompt; its guard does not."""
+    async def body(harness: Harness) -> None:
+        handle = await harness.submit(1, 1, COMBO, priority=True, prompt="word")
+        await harness.complete_on(B_NPU, 1, 0, _timed((("ala", 0.0, 0.002),), None))
+        await harness.complete_on(A_GPU, 1, 0, _timed((("Ala", 0.0, 0.002),), "pl"))
+        assert (await handle.result()).warnings == ()
+
+    _run(tmp_path, body)
+
+
 def test_a_combined_request_merges_the_primary_and_the_guard_of_each_chunk(tmp_path: Path) -> None:
     async def body(harness: Harness) -> None:
         handle = await harness.submit(1, 2, COMBO, priority=True)
