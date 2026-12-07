@@ -407,8 +407,9 @@ class ScheduledTranscriptionService(TranscriptionService):
     def _complete(self, request: Request) -> None:
         try:
             transcript = self._merger.merge(request.results)
-            if request.prompt and not all(worker.capabilities.prompt for worker in request.selection.workers):
-                warning = MergeWarning(PROMPT_IGNORED, "a worker of the request does not support the prompt")
+            # The text comes from the primary. A guard without the prompt capability does not change it.
+            if request.prompt and not request.selection.primary.capabilities.prompt:
+                warning = MergeWarning(PROMPT_IGNORED, "the worker of the request does not support the prompt")
                 transcript = dataclasses.replace(transcript, warnings=(*transcript.warnings, warning))
         except Exception as error:
             self._fail(request, error)
