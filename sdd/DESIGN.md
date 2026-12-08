@@ -1033,11 +1033,11 @@ The decisions are in [ADL.md](ADL.md). The ADRs are in [adr/](adr/).
 - A load has no time limit. A worker that does not end its load stops the start of the service ([#7](https://github.com/npstash/gustaw_audio_service/issues/7)).
 - Not verified: the key `lang_to_id` in `generation_config.json` of the OpenVINO Whisper models of the configuration. Without it, the service uses the fixed list of Whisper large-v3 ([#15](https://github.com/npstash/gustaw_audio_service/issues/15)).
 - The api holds each upload in memory until the decode. MAX_REQUEST_MEMORY counts only the uploads of the request list. Not counted: the uploads that the api reads, before the request list accepts them, each up to MAX_UPLOAD.
-- Not measured: the memory of the container with MAX_REQUEST_MEMORY full.
+- Not measured: the memory of the container with MAX_REQUEST_MEMORY full ([#23](https://github.com/npstash/gustaw_audio_service/issues/23)).
 - A cancellation of the event loop during a split does not close the decoded audio of that request ([#6](https://github.com/npstash/gustaw_audio_service/issues/6)).
 - The patched OpenCL runtime of the GPU (section 9.1) gets no updates of the distribution ([#18](https://github.com/npstash/gustaw_audio_service/issues/18)).
 - The Level Zero runtime of the GPU in the image has no patch. The workers do not load it.
-- Not tested: the patched OpenCL runtime with more than one GPU context in one process.
+- Not tested: the patched OpenCL runtime with more than one GPU context in one process ([#24](https://github.com/npstash/gustaw_audio_service/issues/24)).
 - OpenVINO 2026.4.1 on the GPU of the target host gives wrong outputs for the Parakeet encoder from the OpenVINO model cache ([#16](https://github.com/npstash/gustaw_audio_service/issues/16)).
   - The fault occurs in a new process that imports the blob from `CACHE_DIR`. The process that compiles and writes the blob is correct.
   - The maximum difference of the outputs is 0.27, and the text is empty. OpenVINO raises no error.
