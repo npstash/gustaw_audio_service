@@ -1,7 +1,8 @@
 # Docker Compose of the audio service. Portable: this file holds no host value.
 # prepare.sh copies this file into the deploy folder ${HOME}/containers/gustaw_audio_service/ and writes .env beside it.
-# update.sh builds the image gustaw_audio_service:latest. The process runs as HOST_UID:HOST_GID of .env: the service
-# user of the host (SERVICE_USER of config/service.env beside the override file), else the user of prepare.sh.
+# The release gustaw_audio_service-vX.Y.Z replaces <version> with its version. The process runs as HOST_UID:HOST_GID
+# of .env: the service user of the host (SERVICE_USER of config/service.env beside the override file), else the user
+# of prepare.sh.
 # The group RENDER_GID gives access to the GPU and the NPU.
 # The rootfs is read-only. HOME, HOME/.cache, /tmp and the temporary audio are tmpfs; the folders of the service
 # below HOME are host folders.
@@ -10,7 +11,7 @@ name: gustaw_audio_service
 
 services:
   gustaw_audio_service:
-    image: gustaw_audio_service:latest
+    image: ghcr.io/npstash/gustaw_audio_service:<version>
     container_name: gustaw_audio_service
     restart: unless-stopped
     init: true

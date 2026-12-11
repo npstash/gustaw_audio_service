@@ -17,7 +17,7 @@ from gustaw_audio_service.shared import SAMPLE_RATE
 from gustaw_audio_service.worker.parakeet import ParakeetProvider
 from gustaw_audio_service.worker.process import prepare_caches
 
-# A Polish sample of FLEURS (tests/data/README.md) and its transcript.
+# A Polish sample of FLEURS, CC BY 4.0 and its transcript.
 POLISH_SAMPLE = Path(__file__).parent / "data" / "fleurs_pl_1.wav"
 POLISH_TEXT = "Według doniesień łupieżcze napady przeciągnęły się na całą noc przy nieobecności policji na ulicach Biszkeku."
 # The maximum word error rate against the transcript.

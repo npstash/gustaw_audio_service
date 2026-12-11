@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Commands of the audio service on the host. update.sh builds and runs the container.
+# Commands of the audio service on a development host. A release tag builds the image.
 #   run.sh test [pytest args]         in a venv: install the dev requirements and run the tests (CI)
 #   run.sh download [--config FILE]   in a venv: download the models into the models folder
 # The models folder is GUSTAW_AUDIO_SERVICE_MODELS_DIR, else .local_assets/models/ of the project.
@@ -34,6 +34,6 @@ case "${1:-}" in
         # The options go before the sub-command: they are options of the main parser.
         exec .venv/bin/python -m gustaw_audio_service "$@" download ;;
     *)
-        echo "usage: run.sh test [pytest args] | run.sh download [--config FILE]; update.sh builds and runs the container" >&2
+        echo "usage: run.sh test [pytest args] | run.sh download [--config FILE]" >&2
         exit 2 ;;
 esac

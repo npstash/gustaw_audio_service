@@ -2,6 +2,12 @@
 
 The tests of audio service. The tests of the worker and the worker pool use the fake engine provider of `tests/fake_engine.py` in real worker processes. The tests of the decoder use the fake ffmpeg of `tests/fake_ffmpeg.py`, the tests of the splitter use the fake voice activity detector of `tests/fake_vad.py`. The tests of the transcription and of the api use the verified fake worker pool of `tests/fake_worker_pool.py`, the fake decoder, splitter and clock of `tests/fake_pipeline.py`, and the fake voice activity detector for the preprocessing. The tests of the preprocessing functions use no fake. The selection, the transcription and the api use the configuration set of `tests/test_selection.py`: four workers of the fake engines `engine-a` and `engine-b`, a combined configuration and aliases, in the structure of the default set. The tests that do not test an engine provider name no engine of the configuration file. The tests of the repetition check and of the merge of a combined configuration use no fake. This project has no SRS: it has no functional test and no integration test.
 
+The test data is in `tests/data/`:
+
+- `fleurs_pl_1.wav`: 6.48 s of read Polish speech, 16 kHz, mono, 16-bit WAV. The source is the dev set `pl_pl` of [FLEURS](https://huggingface.co/datasets/google/fleurs), file `15287214836730084554.wav` (Google, CC BY 4.0). It is changed from 32-bit float to 16-bit. Reference: Conneau et al., "FLEURS: Few-shot Learning Evaluation of Universal Representations of Speech", 2022.
+- `parakeet_mel_reference.npy`: the mel features of `nemo128.onnx` for the test signal of `make_parakeet_mel_reference.py`.
+- `make_parakeet_mel_reference.py`: the script that makes `parakeet_mel_reference.npy` with onnxruntime, outside the image. The tests do not run it.
+
 ## 1. Unit tests
 
 Each test of `tests/test_download.py` sets `XDG_CONFIG_HOME` to a folder without `gustaw_audio_service/config.yaml`. The command line then uses `config/config.yaml` of the project, unless the test writes a user file.
@@ -280,14 +286,14 @@ Verifies: the deployment (DESIGN, section 9.1), the start of `serve` (section 6.
 
 Preconditions:
 
-- The deployment project of the target host has the folder `gustaw_audio_service`. The service user exists.
+- The deployment project of the target host has the folder `gustaw_audio_service`, with `IMAGE_VERSION` of a release in `config/service.env`. The service user exists.
 - The target host has a GPU and an NPU of Intel, the group `render`, Docker and `curl`.
 - The test folder holds `jfk.flac`, the 11 s sample of the Whisper repository (`tests/jfk.flac` of `openai/whisper`).
 
 Steps:
 
 1. Run `deploy.sh` of the folder `gustaw_audio_service` of the deployment project.
-   Expected: the image builds, and the container `gustaw_audio_service` starts.
+   Expected: the deploy bundle of the release passes the check of `SHA256SUMS`, Docker pulls the image, and the container `gustaw_audio_service` starts.
 2. Wait until `127.0.0.1:38445` accepts connections. Read `docker logs gustaw_audio_service`.
    Expected: each model is `present` or downloaded, then the line `listening on 127.0.0.1:38445`. No error.
 3. With the ffmpeg of the image, make `jfk16.wav` (16 kHz, mono, 16-bit) and `long.mp3` (the sample five times, each with 1.5 s of silence).

@@ -1,13 +1,13 @@
 # Image of the audio service.
-# The build context is .local_assets/build/ of the project: update.sh fills it with git archive of the commit.
-# The base image floats: ARG BASE_IMAGE names it by tag. update.sh pulls the tag and gives BASE_IMAGE with the
-# digest of the pulled image, so the label gustaw.base.image records the digest.
+# The build context is the root of the repository. .dockerignore keeps out the git data and the local files.
+# The base image floats: ARG BASE_IMAGE names it by tag. The release workflow pulls the tag and gives BASE_IMAGE with
+# the digest of the pulled image, so the label gustaw.base.image records the digest.
 # Each build upgrades the apt packages from the live Ubuntu archive. For fixes of OS packages, deploy again.
 ARG BASE_IMAGE=ubuntu:26.04
 FROM ${BASE_IMAGE}
 ARG BASE_IMAGE
 LABEL gustaw.base.image=${BASE_IMAGE}
-# update.sh sets BUILD_TIME at each build: each later step runs again, and apt upgrades the packages.
+# The release workflow sets BUILD_TIME at each build: each later step runs again, and apt upgrades the packages.
 ARG BUILD_TIME=unknown
 LABEL gustaw.build.time=${BUILD_TIME}
 

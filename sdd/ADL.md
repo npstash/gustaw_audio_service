@@ -1,6 +1,6 @@
 # Architecture Decision Log (ADL)
 
-The log of the decisions that change the design. Write one line for each decision. The format is in the rule architecture-decision-log of maya-agent-kit.
+The log of the decisions that change the design. Write one line for each decision. The AI agent adds the lines.
 
 The commit ID of each entry below is the last commit of voice_code at the time of the decision. This repository did not exist then.
 
@@ -168,3 +168,5 @@ The commit ID of each entry below is the last commit of voice_code at the time o
 - 20261206-08 Opus-5.5 ed6741eca073 Each engine provider class declares its backends and its chunk limit; the configuration validation reads them from the provider
 - 20261206-09 Opus-5.5 0733995fb17f The key of the model of the voice activity detector is the configuration value split.vad_model
 - 20261207-01 Opus-5.5 373efef31755 The warning prompt_ignored comes only when the worker of the request, or the primary of a combined configuration, has no prompt capability; this changes 20261130-31
+- 20261211-01 Nestor 7fa18eb855ca A tag gustaw_audio_service-vX.Y.Z runs the tests, builds the image from the repository files only, pushes ghcr.io/npstash/gustaw_audio_service:X.Y.Z and :latest, and publishes a release with the deploy bundle and SHA256SUMS; this replaces update.sh and changes 20261118-18, 20261205-03 and 20261205-04
+- 20261211-02 Nestor 7fa18eb855ca The grants file of the credential daemon is maya-auth-vaultkeeper-daemon-grants.yaml; the service reads no secret and has no grants file

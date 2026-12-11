@@ -21,7 +21,7 @@ from gustaw_audio_service.shared import SAMPLE_RATE, Audio
 from gustaw_audio_service.worker.process import NEO_CACHE_ENV, prepare_caches
 from gustaw_audio_service.worker.engine import EngineProvider
 
-# A Polish sample of FLEURS (tests/data/README.md).
+# A Polish sample of FLEURS, CC BY 4.0.
 POLISH_SAMPLE: Path = Path(__file__).parent / "data" / "fleurs_pl_1.wav"
 # The worker configurations of the default configuration file with the OpenVINO model cache on.
 _CONFIG: Config = load_config()

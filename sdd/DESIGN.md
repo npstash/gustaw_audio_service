@@ -448,9 +448,8 @@ If Persona DB is not reachable, the service returns the transcript. The speakers
 | `python -m gustaw_audio_service [--config FILE] download` | Downloads each model of the configuration that is not in the models folder (section 9.1). |
 | `python -m gustaw_audio_service [--config FILE] serve` | Downloads the models, then starts the service. The image runs `serve`. SIGTERM and SIGINT stop it. |
 | `run.sh download [--config FILE]` | In the venv of the project: `download`. It gives its options to the command before the sub-command. |
-| `run.sh test` | Installs the test dependencies in a venv and runs the tests. |
-| `prepare.sh [--dry-run] [--override FILE]` | Host: makes the host folders, copies `compose.yaml` into the deploy folder and writes `.env` beside it (section 9.1). |
-| `update.sh [--dry-run] [--no-up] [--pull] [--purge] [--override FILE]` | Host: pulls the branch, builds the image, runs `prepare.sh` and `docker compose up -d` (section 9.1). |
+| `run.sh test [pytest args]` | Installs the test dependencies in a venv and runs the tests. The tests with the mark `target` do not run. On the target host, `-m target` selects them. |
+| `prepare.sh [--dry-run] [--override FILE]` | Host, in the deploy bundle: makes the host folders, copies `compose.yaml` into the deploy folder and writes `.env` beside it (section 9.1). |
 
 - `--config` selects the configuration file (section 8.2).
 - `download` writes the name of the configuration file and of the models folder to the error output. Then it writes one line for each model: `<name>: downloaded` or `<name>: present`.
@@ -908,7 +907,7 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 ### 9.1 Container
 
 - One Docker container `gustaw_audio_service` on the target host, with the host network. The service listens on SERVICE_HOST (`127.0.0.1`), port SERVICE_PORT (38445).
-- The base image is `ubuntu:26.04`, by tag. `update.sh` pulls the tag and builds from its digest; the label `gustaw.base.image` holds the tag with the digest. Each build upgrades the apt packages from the live Ubuntu archive. Python 3.14, ffmpeg and the Level Zero runtime of the GPU come from the distribution.
+- The base image is `ubuntu:26.04`, by tag. The release workflow pulls the tag and builds from its digest; the label `gustaw.base.image` holds the tag with the digest. Each build upgrades the apt packages from the live Ubuntu archive. Python 3.14, ffmpeg and the Level Zero runtime of the GPU come from the distribution.
 - The OpenCL runtime of the GPU is `intel-opencl-icd` of the release `26.05.37020.3-ulls-residency-fix-1` of `npstash/compute-runtime-ulls-residency-fix`. The build checks its SHA-256 and holds the package.
   - It is the package of the distribution with one patch. The patch prevents a GPU hang after i915 releases idle GPU buffers.
   - i915 releases idle buffers during memory reclaim, only when the host has free swap. Reclaim also runs when the page cache fills the RAM.
@@ -932,8 +931,8 @@ A key that is not known, a missing key or a value of the wrong type stops the se
 - In the default configuration file, `parakeet-gpu` has the OpenVINO model cache off (section 11).
 - The compile cache of a Whisper model on the GPU is about the size of its weights. Thus the cache folder needs about two times the size of the models.
 - The main process writes one log line for each request to the standard output: the method, the path, the status (or `cancelled`) and the time. The line has no audio and no transcript text. The level is INFO.
-- The image holds only committed code. A restart of the container does not update the code.
-- `compose.yaml` of this project defines the container, with the restart policy `unless-stopped`. The deployment project of the host can add a `compose.override.yaml`.
+- The image holds only the files of the repository at the release tag. A restart of the container does not update the code. A new release and `deploy.sh` of the deployment project do.
+- `compose.yaml` of this project defines the container, with the restart policy `unless-stopped`. It names the image `ghcr.io/npstash/gustaw_audio_service:<version>`. The deployment project of the host can add a `compose.override.yaml`.
 - The service downloads its models at the start, if they are not in the models folder. `run.sh download` does the same download. A failed download stops the service with an exit code that is not zero.
 
 **Host folders.** The process user owns them. `prepare.sh` makes them. It changes no folder that exists.
@@ -963,16 +962,18 @@ The cache folder holds no data for a backup. The service downloads the models ag
 1. It reads `SERVICE_USER` of `config/service.env` beside the `--override` file. With a service user, the process user and the host folders are the ones of the service user. `sudo -u` makes its folders.
 2. It finds the GID of the group `render`.
 3. It makes the configuration folder and the cache folder.
-4. It copies `compose.yaml` and the `--override` file into the deploy folder `${HOST_HOME}/containers/gustaw_audio_service/`. `HOST_HOME` is the home of the user that deploys. It writes `.env` with `HOST_UID`, `HOST_GID`, `HOST_CONFIG_HOME`, `HOST_CACHE_HOME` and `RENDER_GID`.
+4. It copies `compose.yaml` of the bundle and the `--override` file into the deploy folder `${HOST_HOME}/containers/gustaw_audio_service/`. `HOST_HOME` is the home of the user that deploys. It writes `.env` with `HOST_UID`, `HOST_GID`, `HOST_CONFIG_HOME`, `HOST_CACHE_HOME` and `RENDER_GID`.
 
-**Update.** `update.sh` on the host does these steps. With `--dry-run`, it only shows the steps.
+**Release.** The tag `gustaw_audio_service-vX.Y.Z` runs the image release workflow.
 
-1. It checks the clone: a branch and no local changes.
-2. It pulls the branch with `git pull --ff-only`.
-3. It writes `git archive` of the current commit into `.local_assets/build/`. This is the build context.
-4. It pulls the tag of the base image. It tags the current `gustaw_audio_service:latest` as `gustaw_audio_service:previous`. It builds the image from the digest of the base image, with the tags `gustaw_audio_service:<commit>` and `gustaw_audio_service:latest`. With `--purge`, it then removes the images of earlier commits, except `previous`.
-5. It runs `prepare.sh` with its options.
-6. It runs `docker compose up -d` in the deploy folder. `--no-up` skips this step.
+1. It runs `run.sh test`.
+2. It checks that the tag version is the version of `pyproject.toml`.
+3. It pulls the tag of the base image and builds the image from its digest, with the files of the tag.
+4. It pushes the image `ghcr.io/npstash/gustaw_audio_service:X.Y.Z` and `:latest`. The package is public.
+5. It publishes a release with the deploy bundle `gustaw_audio_service-deploy-X.Y.Z.tar.gz` and `SHA256SUMS`.
+
+- The bundle holds `compose.yaml` with the image of its version, and `prepare.sh`. The project has no grants file.
+- `deploy.sh` of the deployment project of the host downloads the bundle, checks `SHA256SUMS` and runs `prepare.sh`. Then it runs `docker compose up -d`.
 
 | Dependency | Container | Use |
 | --- | --- | --- |
