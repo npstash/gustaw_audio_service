@@ -109,9 +109,12 @@ def test_serve_does_not_open_when_the_stop_comes_during_the_load(tmp_path: Path)
         loads: list[str] = []
         loop = asyncio.get_running_loop()
 
+        async def set_stop() -> None:
+            stop.set()
+
         def load_vad() -> None:
-            # The load runs in a thread, like a signal during the load.
-            loop.call_soon_threadsafe(stop.set)
+            # The load runs in a thread, like a signal during the load. The load ends after the stop is set.
+            asyncio.run_coroutine_threadsafe(set_stop(), loop).result(TEST_TIMEOUT_S)
 
         components = dataclasses.replace(_components(tmp_path, pool, loads), load_vad=load_vad)
 
